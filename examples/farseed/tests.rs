@@ -1,8 +1,10 @@
 use super::{
     about, atlas,
     bridge::Bridge,
+    cockpit::{ContactId, Phase, Scanner, project},
     console::{Console, Page, Setting},
     deck,
+    flight::{Body, Controls, Ship, bodies, pilot, take_seat},
     galaxy::{Galaxy, Route},
     instruments::Orbit,
     market::{Credits, Good, Kind, TradeError, Trader, price},
@@ -934,4 +936,221 @@ fn the_gpu_draws_the_same_picture_as_the_cpu() {
     }
     let diagnostics = app.world().resource::<PertUiDiagnostics>();
     assert_eq!(diagnostics.last_error(), None);
+}
+
+/// The flight page with a ship in the system of `number`.
+fn at_the_helm(number: i64) -> (PertUiHost, Console, Survey, Ship) {
+    let (mut host, console, survey) = mounted(number);
+    console.page.set(Page::Flight).unwrap();
+    let ui = host.runtime_mut();
+    Driver::new(ui).settle().unwrap();
+    ui.focus(&console.cockpit_view).unwrap();
+    let mut ship = Ship::default();
+    fly_on(&mut host, &console, &survey, &mut ship, 0.1);
+    (host, console, survey, ship)
+}
+
+/// Time passes, with the bodies at rest.
+fn fly_on(host: &mut PertUiHost, console: &Console, survey: &Survey, ship: &mut Ship, time: f32) {
+    let bodies = bodies(survey, 0.0);
+    for _ in 0..(time / 0.05).round() as u32 {
+        pilot(console, ship, survey, &bodies, 0.05).unwrap();
+    }
+    Driver::new(host.runtime_mut()).settle().unwrap();
+}
+
+fn view_size(host: &PertUiHost, console: &Console) -> (Vec2, Vec2) {
+    let view = host
+        .runtime()
+        .bounds(&console.cockpit_view)
+        .unwrap()
+        .unwrap();
+    (
+        Vec2::new(view.x(), view.y()),
+        Vec2::new(view.width(), view.height()),
+    )
+}
+
+#[test]
+fn the_autopilot_reaches_everything_and_hits_nothing() {
+    for number in [0, 8795, 1234, 999_999, 42] {
+        let survey = Survey::new(seed(number));
+        for target in bodies(&survey, 0.0) {
+            let mut ship = Ship::default();
+            let mut arrived = None;
+            for frame in 0..4_000_u16 {
+                let seconds = f32::from(frame) * 0.02;
+                let bodies = bodies(&survey, seconds);
+                let body = bodies.iter().find(|body| body.id == target.id).unwrap();
+                let controls = ship.autopilot(body);
+                ship.fly(controls, &bodies, 0.02);
+                assert!(ship.altitude() > 0.25, "{number} {:?} {seconds}", target.id);
+                if ship.position.distance(body.place) < body.stop() + 0.5 {
+                    arrived.get_or_insert(seconds);
+                }
+            }
+            assert!(arrived.is_some(), "{number} {:?}", target.id);
+        }
+    }
+}
+
+#[test]
+fn nothing_can_be_flown_into() {
+    let survey = Survey::new(Seed::HOME);
+    let bodies = bodies(&survey, 0.0);
+    let ahead = Controls {
+        stick: Vec2::ZERO,
+        throttle: 1.0,
+    };
+    let mut ship = Ship::default();
+    ship.rotation = Transform::from_translation(ship.position)
+        .looking_at(Vec3::ZERO, Vec3::Y)
+        .rotation;
+    for _ in 0..2_000 {
+        ship.fly(ahead, &bodies, 0.02);
+        for Body { place, radius, .. } in &bodies {
+            assert!(ship.position.distance(*place) > *radius);
+        }
+        assert!(ship.position.is_finite() && ship.rotation.is_normalized());
+    }
+}
+
+#[test]
+fn marks_are_where_the_camera_shows_things() {
+    let size = Vec2::new(1264.0, 520.0);
+    let mut camera = PerspectiveProjection {
+        fov: deck::FIELD_OF_VIEW,
+        ..default()
+    };
+    camera.update(size.x, size.y);
+    let clip = camera.get_clip_from_view();
+    for place in [Vec3::new(0.4, -0.3, -2.0), Vec3::new(-1.0, 0.5, -6.0)] {
+        let seen = clip.project_point3(place);
+        let seen = Vec2::new(seen.x + 1.0, 1.0 - seen.y) / 2.0 * size;
+        assert!(project(place, size).unwrap().distance(seen) < 0.01);
+    }
+    assert_eq!(project(Vec3::Z, size), None);
+}
+
+#[test]
+fn the_scanner_tells_the_sides_apart() {
+    let size = Vec2::new(400.0, 120.0);
+    let place = |x, y, z| Scanner::place(Vec3::new(x, y, z), size);
+    let middle = size / 2.0;
+    assert!(place(3.0, 0.0, 0.0).0.x > middle.x);
+    // Ahead is up on the disc, and above stands on a stalk.
+    assert!(place(0.0, 0.0, -3.0).0.y < middle.y);
+    let (foot, top) = place(1.0, 2.0, 0.0);
+    assert!(top.y < foot.y);
+    for far in [Vec3::X, Vec3::NEG_Z, Vec3::Y, Vec3::ONE] {
+        let (_, top) = Scanner::place(far * 1e4, size);
+        assert!(top.cmpge(Vec2::ZERO).all() && top.cmple(size).all());
+    }
+}
+
+#[test]
+fn a_drag_or_the_arrow_keys_steer_and_end_the_autopilot() {
+    let (mut host, console, survey, mut ship) = at_the_helm(8795);
+    let (corner, size) = view_size(&host, &console);
+    let from = corner + size * Vec2::new(0.3, 0.3);
+    let to = from + Vec2::new(90.0, 0.0);
+    let point = |place: Vec2| Point::new(place.x, place.y).unwrap();
+    console.cockpit.autopilot.set(true).unwrap();
+    let before = ship.rotation * Vec3::NEG_Z;
+    let mut driver = Driver::new(host.runtime_mut());
+    let press = PointerKind::Press(pert_ui::PointerButton::Primary);
+    for (at, kind) in [
+        (from, PointerKind::Move),
+        (from, press),
+        (to, PointerKind::Move),
+    ] {
+        driver.pointer(point(at), kind).unwrap();
+    }
+    fly_on(&mut host, &console, &survey, &mut ship, 0.5);
+    let ahead = ship.rotation * Vec3::NEG_Z;
+    assert!(before.cross(ahead).y < -0.05, "not to the right");
+    assert!(!console.cockpit.autopilot.get().unwrap());
+
+    let release = PointerKind::Release(pert_ui::PointerButton::Primary);
+    Driver::new(host.runtime_mut())
+        .pointer(point(to), release)
+        .unwrap();
+    assert_eq!(console.cockpit.helm.stick(), Vec2::ZERO);
+
+    let ui = host.runtime_mut();
+    let up = pert_ui::KeyCode::ArrowUp;
+    ui.key_input(up, pert_ui::KeyAction::Press).unwrap();
+    assert_eq!(console.cockpit.helm.stick(), Vec2::Y);
+    ui.key_input(up, pert_ui::KeyAction::Release).unwrap();
+    assert_eq!(console.cockpit.helm.stick(), Vec2::ZERO);
+}
+
+#[test]
+fn a_click_on_something_aims_at_it() {
+    let (mut host, console, survey, mut ship) = at_the_helm(8795);
+    assert_eq!(console.cockpit.target.get().unwrap(), ContactId::Station);
+    let (corner, size) = view_size(&host, &console);
+    let planet = console.cockpit.sight.get().unwrap().contacts[0].clone();
+    let seen = corner + project(planet.place, size).unwrap();
+    click_at(&mut host, Point::new(seen.x, seen.y).unwrap());
+    fly_on(&mut host, &console, &survey, &mut ship, 0.1);
+    assert_eq!(console.cockpit.target.get().unwrap(), ContactId::Planet);
+    let button = host
+        .runtime()
+        .find_descendant(&console.root, "next-target")
+        .unwrap()
+        .unwrap();
+    let at = host.runtime().bounds(&button).unwrap().unwrap().center();
+    click_at(&mut host, at);
+    fly_on(&mut host, &console, &survey, &mut ship, 0.1);
+    assert_eq!(console.cockpit.target.get().unwrap(), ContactId::Station);
+}
+
+#[test]
+fn a_jump_leads_to_the_shown_system_and_empties_the_drive() {
+    let (mut host, console, survey, mut ship) = at_the_helm(8795);
+    let destination = console.cockpit.destination.get().unwrap();
+    let press = |host: &mut PertUiHost| {
+        let ui = host.runtime();
+        let key = "hyperspace";
+        let button = ui.find_descendant(&console.root, key).unwrap().unwrap();
+        let at = ui.bounds(&button).unwrap().unwrap().center();
+        click_at(host, at);
+    };
+    press(&mut host);
+    fly_on(&mut host, &console, &survey, &mut ship, 0.5);
+    assert!(matches!(ship.phase, Phase::Spool(_)));
+    fly_on(&mut host, &console, &survey, &mut ship, 5.0);
+    assert_eq!(ship.phase, Phase::Cruise);
+    assert_eq!(console.seed.get().unwrap(), i64::from(destination));
+    assert!(ship.charge < 0.5);
+    // Not again before it is charged.
+    press(&mut host);
+    fly_on(&mut host, &console, &survey, &mut ship, 0.5);
+    assert_eq!(ship.phase, Phase::Cruise);
+    fly_on(&mut host, &console, &survey, &mut ship, 9.0);
+    assert!(ship.ready());
+}
+
+/// A page that was just chosen stays hidden until the next flush.
+#[test]
+fn the_helm_can_be_left_and_taken_again() {
+    let (mut host, console, survey, mut ship) = at_the_helm(8795);
+    for _ in 0..2 {
+        assert!(take_seat(&console, &mut host, &mut ship).unwrap());
+        for page in [Page::Planet, Page::About, Page::Market] {
+            console.page.set(page).unwrap();
+            Driver::new(host.runtime_mut()).settle().unwrap();
+            assert!(!take_seat(&console, &mut host, &mut ship).unwrap());
+        }
+        console.page.set(Page::Flight).unwrap();
+        assert!(take_seat(&console, &mut host, &mut ship).unwrap());
+        fly_on(&mut host, &console, &survey, &mut ship, 0.1);
+        assert!(take_seat(&console, &mut host, &mut ship).unwrap());
+        let ui = host.runtime_mut();
+        let key = pert_ui::KeyCode::ArrowLeft;
+        ui.key_input(key, pert_ui::KeyAction::Press).unwrap();
+        assert_eq!(console.cockpit.helm.stick(), Vec2::NEG_X);
+        ui.key_input(key, pert_ui::KeyAction::Release).unwrap();
+    }
 }

@@ -10,6 +10,7 @@
 //! cargo run --example farseed -- 1234          # opens another one
 //! cargo run --example farseed -- 1234 --1984   # starts as a vector display
 //! cargo run --example farseed -- --bridge      # starts on the bridge, with panels in the scene
+//! cargo run --example farseed -- --flight      # starts at the helm of the ship
 //! cargo run --example farseed -- --galaxy      # starts at the map of all systems
 //! cargo run --example farseed -- --market      # starts among prices and cargo
 //! cargo run --example farseed -- --ship        # starts at the drawing of the ship
@@ -23,9 +24,11 @@
 mod about;
 mod atlas;
 mod bridge;
+mod cockpit;
 mod console;
 mod crawl;
 mod deck;
+mod flight;
 mod galaxy;
 mod instruments;
 mod map;
@@ -70,6 +73,8 @@ fn main() -> Result<AppExit, String> {
             era = Era::Retro;
         } else if argument == "--bridge" {
             page = Page::Bridge;
+        } else if argument == "--flight" {
+            page = Page::Flight;
         } else if argument == "--galaxy" {
             page = Page::Galaxy;
         } else if argument == "--market" {
@@ -114,7 +119,15 @@ pub(crate) fn app(config: PertUiConfig, seed: Option<u32>) -> App {
         PertUiPlugin::with_config(config.with_background(BackgroundPolicy::Transparent)),
     ))
     .insert_resource(opening)
-    .add_systems(Startup, (scene::spawn, bridge::build, mount_console))
+    .init_resource::<flight::Ship>()
+    .add_systems(
+        Startup,
+        (
+            (scene::spawn, flight::build).chain(),
+            bridge::build,
+            mount_console,
+        ),
+    )
     .add_systems(
         Update,
         (
@@ -124,6 +137,9 @@ pub(crate) fn app(config: PertUiConfig, seed: Option<u32>) -> App {
             scene::shape,
             scene::change_era,
             scene::turn,
+            flight::fly,
+            flight::moor,
+            flight::rush,
             scene::look,
             bridge::aim,
             crawl::unroll,

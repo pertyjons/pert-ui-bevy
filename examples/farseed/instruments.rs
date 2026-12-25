@@ -495,7 +495,7 @@ impl<T: Copy + PartialEq + 'static> Component for Pages<T> {
     }
 }
 
-fn dot(p: &mut Painter, at: Point, radius: f32, color: Color) -> Result<(), DrawError> {
+pub(crate) fn dot(p: &mut Painter, at: Point, radius: f32, color: Color) -> Result<(), DrawError> {
     p.fill_ellipse(
         Rect::new(at.x() - radius, at.y() - radius, 2.0 * radius, 2.0 * radius)?,
         color,

@@ -3,8 +3,9 @@
 use super::{
     console::{Console, Page},
     deck,
+    flight::Ship,
     instruments::Orbit,
-    survey::{Dice, Seed, Stream, Survey, WorldSettings},
+    survey::{Dice, Moon, Seed, Stream, Survey, WorldSettings},
     terrain::{Globe, Terrain},
     theme::Era,
 };
@@ -74,6 +75,11 @@ impl SceneAssets {
         self.stars.clone()
     }
 
+    /// What moons and other bodies without colors of their own are made of.
+    pub(crate) fn moon_ground(&self) -> Handle<StandardMaterial> {
+        self.moon_ground.clone()
+    }
+
     /// What lines and stars are drawn with.
     pub(crate) fn lines(&self) -> Handle<StandardMaterial> {
         self.lines.clone()
@@ -86,7 +92,7 @@ pub(crate) struct Orbits;
 
 /// Something drawn in only one of the looks.
 #[derive(Clone, Copy, Component, Eq, PartialEq)]
-pub(crate) struct OnlyIn(Era);
+pub(crate) struct OnlyIn(pub(crate) Era);
 
 /// Turns with the planet.
 #[derive(Component)]
@@ -101,7 +107,7 @@ pub(crate) struct Haze;
 pub(crate) struct Companion;
 
 #[derive(Component)]
-pub(crate) struct Orbiting(super::survey::Moon);
+pub(crate) struct Orbiting(Moon);
 
 pub(crate) fn spawn(
     mut commands: Commands,
@@ -331,7 +337,7 @@ pub(crate) fn shape(
     Ok(())
 }
 
-fn visible_in(part: Era, era: Era) -> Visibility {
+pub(crate) fn visible_in(part: Era, era: Era) -> Visibility {
     if part == era {
         Visibility::Inherited
     } else {
@@ -380,6 +386,12 @@ pub(crate) fn change_era(
     Ok(())
 }
 
+/// Where a moon is `seconds` after the start.
+pub(crate) fn moon_place(moon: &Moon, seconds: f32) -> Vec3 {
+    let angle = moon.phase + seconds * 0.5 / moon.distance.powf(1.5);
+    Quat::from_rotation_x(moon.tilt) * Quat::from_rotation_y(angle) * Vec3::X * moon.distance
+}
+
 pub(crate) fn turn(
     time: Res<Time>,
     displayed: Res<Displayed>,
@@ -393,11 +405,7 @@ pub(crate) fn turn(
         transform.rotation = Quat::from_rotation_y(angle);
     }
     for (Orbiting(moon), mut transform) in &mut moons {
-        let angle = moon.phase + seconds * 0.5 / moon.distance.powf(1.5);
-        transform.translation = Quat::from_rotation_x(moon.tilt)
-            * Quat::from_rotation_y(angle)
-            * Vec3::X
-            * moon.distance;
+        transform.translation = moon_place(moon, seconds);
     }
 }
 
@@ -407,6 +415,7 @@ type PlanetCamera = (With<Orbits>, Without<Haze>);
 pub(crate) fn look(
     console: NonSend<Console>,
     host: NonSend<PertUiHost>,
+    ship: Res<Ship>,
     window: Single<&Window>,
     camera: Single<(&mut Camera, &mut Transform), PlanetCamera>,
     mut haze: Single<&mut Transform, With<Haze>>,
@@ -417,8 +426,18 @@ pub(crate) fn look(
         distance,
     } = console.orbit.get()?;
     let (mut camera, mut transform) = camera.into_inner();
-    let rotation = Quat::from_euler(EulerRot::YXZ, yaw, -pitch, 0.0);
-    *transform = Transform::from_translation(rotation * Vec3::Z * distance).with_rotation(rotation);
+    let page = console.page.get()?;
+    let (rotation, distance) = if page == Page::Flight {
+        *transform = ship.eye();
+        // Toward the planet, which need not be ahead.
+        let facing = Transform::default().looking_to(-ship.position, Vec3::Y);
+        (facing.rotation, ship.position.length())
+    } else {
+        let rotation = Quat::from_euler(EulerRot::YXZ, yaw, -pitch, 0.0);
+        *transform =
+            Transform::from_translation(rotation * Vec3::Z * distance).with_rotation(rotation);
+        (rotation, distance)
+    };
 
     // A sphere's outline is wider than the sphere, the more so the closer it is.
     let outline = 1.0 / (1.0 - distance.powi(-2)).sqrt();
@@ -428,9 +447,10 @@ pub(crate) fn look(
     )
     .with_scale(Vec3::splat(outline));
 
-    let view = match console.page.get()? {
+    let view = match page {
         // Leaves the lower part to the deck, over which the planet reaches a bit.
         Page::Bridge => picture(&host, &window, &console.windscreen, 0.72)?,
+        Page::Flight => picture(&host, &window, &console.cockpit_view, 1.0)?,
         _ => picture(&host, &window, &console.view, 1.0)?,
     };
     if camera.sub_camera_view != view {

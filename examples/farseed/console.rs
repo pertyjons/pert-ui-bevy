@@ -4,6 +4,7 @@ use super::{
     about,
     atlas::Atlas,
     bridge::{Line, Windscreen},
+    cockpit::Cockpit,
     galaxy::Galaxy,
     instruments::{ElevationPlot, Lamps, Orbit, Pages, Profile, SceneView, StarChart},
     market::Trader,
@@ -29,6 +30,7 @@ pub(crate) enum Page {
     #[default]
     Planet,
     Bridge,
+    Flight,
     Galaxy,
     Market,
     Ship,
@@ -193,6 +195,9 @@ pub(crate) struct Console {
     pub(crate) view: WidgetId,
     /// The same on the bridge.
     pub(crate) windscreen: WidgetId,
+    pub(crate) cockpit: Cockpit,
+    /// The view ahead on the flight page.
+    pub(crate) cockpit_view: WidgetId,
     /// Leads to the deck on the bridge.
     pub(crate) line: Rc<Line>,
     pub(crate) about: AboutPlaces,
@@ -220,6 +225,7 @@ impl Console {
         let galaxy = Rc::new(Galaxy::new());
         let (atlas, atlas_page) = Atlas::describe(ui, galaxy.clone(), &seed, &trader, &page)?;
         let (market, market_page) = Market::describe(ui, &seed, &trader, atlas.chosen.read_only())?;
+        let (cockpit, cockpit_page) = Cockpit::describe(ui, &seed, atlas.route.clone())?;
         let orbit = ui.signal(Orbit::default());
         let profile = ui.signal(Profile {
             elevations: [].into(),
@@ -275,6 +281,7 @@ impl Console {
             [
                 (Page::Planet, body.key("planet")),
                 (Page::Bridge, windscreen.key("windscreen")),
+                (Page::Flight, cockpit_page.key("flight")),
                 (Page::Galaxy, atlas_page.key("galaxy")),
                 (Page::Market, market_page.key("market")),
                 (Page::Ship, ship::page(&trader)?.key("ship")),
@@ -319,6 +326,8 @@ impl Console {
             sheet,
             view: place("view")?,
             windscreen: place("windscreen")?,
+            cockpit,
+            cockpit_view: place("cockpit-view")?,
             line,
             about,
             #[cfg(test)]
@@ -512,6 +521,7 @@ fn top_bar(
         [
             Choice::new(Page::Planet, "Planet"),
             Choice::new(Page::Bridge, "Bridge"),
+            Choice::new(Page::Flight, "Flight"),
             Choice::new(Page::Galaxy, "Galaxy"),
             Choice::new(Page::Market, "Market"),
             Choice::new(Page::Ship, "Ship"),
@@ -528,7 +538,7 @@ fn top_bar(
             wordmark.key("wordmark"),
             pages.key("pages"),
             Container::new(number.key("seed"))
-                .limits(Size::from([120, 0]), Some(Size::from([120, 64])))?
+                .limits(Size::from([104, 0]), Some(Size::from([104, 64])))?
                 .key("number"),
             travel(
                 "Previous",
@@ -544,7 +554,7 @@ fn top_bar(
                 .key("standing"),
             looks.key("era"),
         ])
-        .gap(10)
+        .gap(6)
         .key("content"),
     )
     .padding_y(8))

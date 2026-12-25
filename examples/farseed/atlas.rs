@@ -20,7 +20,6 @@ pub(crate) struct Atlas {
     _reach: ParameterHost<f32>,
     /// The destination.
     pub(crate) chosen: Signal<Option<Seed>>,
-    #[cfg(test)]
     pub(crate) route: ReadSignal<Route>,
 }
 
@@ -84,7 +83,6 @@ impl Atlas {
             Self {
                 _reach: host,
                 chosen,
-                #[cfg(test)]
                 route,
             },
             row,

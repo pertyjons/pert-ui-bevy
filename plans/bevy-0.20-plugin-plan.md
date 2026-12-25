@@ -295,9 +295,12 @@ trading games, but on no names, texts or designs from one.
 - [x] About page: a text painted once by a second `PertUiHost` into a texture of
       its own, which rolls away in a movable, resizable window with versions and
       links. A second camera draws it in the window's opening.
-- [ ] Flight view: elliptical scanner, compass, live gauges, labels that follow
-      moons, and a hyperspace transition. It repaints nearly every frame, which the
-      GPU now has time for.
+- [x] Flight view: elliptical scanner, compass, live gauges, labels that follow a
+      station and the moons, an autopilot, and jumps along the course of the galaxy
+      view through a tunnel of stars. It repaints nearly every frame, from one
+      signal and without layout. In a debug build on an Intel UHD 770, it kept
+      the 100 frames a second of the display; a jump costs one frame of about
+      220 ms, which builds the other world.
 - [x] Bridge: an interactive UI on a curved, half transparent deck in the 3D
       scene, with gauges at its ends. A second
       `PertUiHost` is painted into a texture. A component of the first host
