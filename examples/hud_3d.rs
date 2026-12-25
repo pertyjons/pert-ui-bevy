@@ -14,7 +14,8 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
 };
 use pert_ui::prelude::{
-    Button, ColorRole, Column, Container, IntoElement, Label, Row, Signal, TextField, Toggle,
+    Button, ColorRole, Column, Container, IntoElement, Label, Opacity, Row, RuntimeError, Signal,
+    TextField, Toggle,
 };
 use pert_ui_bevy::{
     BackgroundPolicy, PertUiBevyError, PertUiConfig, PertUiHost, PertUiInputState, PertUiPlugin,
@@ -29,6 +30,10 @@ const COLORS: [Color; 4] = [
 ];
 const SPEED_STEP: f32 = 0.5;
 const MAX_SPEED: f32 = 5.0;
+const OPACITY: f32 = 0.8;
+const OPACITY_STEP: f32 = 0.1;
+/// Low enough to see through, high enough to find the buttons again.
+const MIN_OPACITY: f32 = 0.3;
 
 fn main() -> AppExit {
     let mut app = App::new();
@@ -123,11 +128,25 @@ fn build_hud(host: &mut PertUiHost) -> Result<Hud, PertUiBevyError> {
         Label::new(shown_speed.clone()).key("speed"),
     ])
     .gap(8);
+    let opacity = ui.signal(Opacity::new(OPACITY).map_err(RuntimeError::from)?);
+    let opacity_button = |label: &str, change: f32| {
+        let opacity = opacity.clone();
+        Button::new(label, move |_| {
+            let next = (opacity.get()?.get() + change).clamp(MIN_OPACITY, 1.0);
+            opacity.set(Opacity::new(next)?)
+        })
+    };
+    let opacity_row = Row::new([
+        opacity_button("Fainter", -OPACITY_STEP).key("fainter"),
+        opacity_button("Clearer", OPACITY_STEP).key("clearer"),
+    ])
+    .gap(8);
     let panel = Container::new(
         Column::new([
             Label::new("HUD drawn by pert-ui").key("heading"),
             Toggle::new(rotating.clone(), "Rotate (Space)").key("rotating"),
             speed_row.key("speed-row"),
+            opacity_row.key("opacity-row"),
             TextField::new(&note).key("note"),
             Label::new(clicks.clone()).key("clicks"),
         ])
@@ -136,7 +155,9 @@ fn build_hud(host: &mut PertUiHost) -> Result<Hud, PertUiBevyError> {
     )
     .background_role(ColorRole::Surface)
     .border_role(ColorRole::PanelBorder)
-    .padding(12);
+    .padding(12)
+    // Fades the panel and everything in it as one image.
+    .opacity_signal(opacity.read_only());
 
     // The column leaves the rest of the window empty and therefore transparent.
     host.mount_tree(Container::page(Column::new([panel.key("panel")]).key("hud")).key("root"))?;
