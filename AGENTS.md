@@ -87,11 +87,14 @@ deliberately not supported, so report it as an error and add no workaround.
 - **Input time:** flush the runtime at the current time before discrete input, or
   a reactive app sees slow clicks as double-clicks.
 - **Window focus:** go through `PertUiHost::set_focused`, never
-  `Runtime::clear_focus`, so that the focused control is restored.
-- **HUD arbitration:** games read `PertUiInputState` in `Update`. `wants_pointer`
-  covers only events handled that frame; a visible panel without a click handler
-  reports `Ignored`, so clicks can fall through until `pert-ui-runtime` offers a
-  hit-test query. Do not present arbitration as complete.
+  `Runtime::clear_focus`, so that the focused control is restored. Only
+  `release_focus`, for a press in the game, forgets it.
+- **HUD arbitration:** games read `PertUiInputState` in `Update`. Send pointer input
+  through `HostIntegration::dispatch_pointer` and use its owner, never
+  `InputOutcome`: a panel without a click handler ignores a press but owns it. A
+  held button stays with the side it was pressed on, and a press in the game
+  releases the UI's focus. The roots of a HUD that fill
+  the window need `Element::with_pass_through`, or they claim every click.
 - **Errors:** return typed `PertUiBevyError`s; systems record them in
   `PertUiDiagnostics` instead of panicking the host application.
 

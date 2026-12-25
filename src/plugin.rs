@@ -415,8 +415,7 @@ fn forward_raw_winit_input(
         return;
     };
     raw_state.select_window(primary);
-    let mut pointer_handled = false;
-    let mut key_handled = false;
+    let mut summary = crate::input::winit_bridge::DispatchSummary::default();
 
     for raw in events.read() {
         let matches_primary = bevy_winit::WINIT_WINDOWS
@@ -425,12 +424,10 @@ fn forward_raw_winit_input(
             continue;
         }
         match raw_state.forward(&mut host, &raw.event) {
-            Ok(summary) => {
-                pointer_handled |= summary.pointer_handled;
-                key_handled |= summary.key_handled;
-            }
+            Ok(event) => summary.add(event),
             Err(err) => {
                 diagnostics.record(err);
+                raw_state.cancel();
                 if let Err(err) = host.runtime_mut().cancel_input() {
                     diagnostics.record(err);
                 }
@@ -440,8 +437,8 @@ fn forward_raw_winit_input(
 
     let cursor_icon = input_state.cursor_icon;
     input_state.set_if_neq(PertUiInputState {
-        wants_pointer: pointer_handled,
-        wants_keyboard: key_handled || host.runtime().focused().is_some(),
+        wants_pointer: raw_state.wants_pointer(&host, summary),
+        wants_keyboard: summary.key_handled || host.runtime().focused().is_some(),
         text_input_active: host.runtime().text_input_state().is_some(),
         cursor_icon,
     });

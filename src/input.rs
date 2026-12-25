@@ -11,7 +11,7 @@ use pert_ui::CursorIcon;
 /// systems running in `Update` can ignore events already claimed by `pert-ui`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
 pub struct PertUiInputState {
-    /// Whether `pert-ui` handled pointer input on the latest frame.
+    /// Whether the pointer belongs to `pert-ui`.
     pub(crate) wants_pointer: bool,
     /// Whether `pert-ui` currently claims keyboard input (focused control or
     /// handled key dispatch).
@@ -24,11 +24,19 @@ pub struct PertUiInputState {
 }
 
 impl PertUiInputState {
-    /// Whether `pert-ui` handled pointer input during the latest
-    /// [`crate::PertUiSystems::Input`] run.
+    /// Whether the pointer belongs to `pert-ui`, so that a game should ignore
+    /// its buttons, motion and wheel in this update.
     ///
-    /// A visible panel without a click handler does not count as handling
-    /// input, so `false` does not prove that the pointer is outside the UI.
+    /// It does over every visible panel, whether or not that handles clicks,
+    /// and everywhere while a dialog blocks the window. An element that fills
+    /// the window without being a panel, such as the root of a HUD, must
+    /// therefore be marked with [`pert_ui::Element::with_pass_through`].
+    ///
+    /// A held button stays with the side it was pressed on until it is released,
+    /// wherever the pointer goes. When both sides get a button or the wheel in
+    /// the same update, the answer is `true`.
+    ///
+    /// Only the `winit` feature supplies pointer input.
     #[must_use]
     pub const fn wants_pointer(&self) -> bool {
         self.wants_pointer
@@ -36,6 +44,8 @@ impl PertUiInputState {
 
     /// Whether `pert-ui` currently claims keyboard input (focused control or
     /// handled key dispatch).
+    ///
+    /// Pressing a button outside the UI takes focus from its controls.
     #[must_use]
     pub const fn wants_keyboard(&self) -> bool {
         self.wants_keyboard
@@ -82,8 +92,8 @@ pub(crate) mod winit_bridge {
     use crate::{PertUiBevyError, PertUiHost};
     use bevy_ecs::entity::Entity;
     use pert_ui::{
-        CommandKey, CommandKeyInput, InputOutcome, KeyAction, KeyCode, Modifiers, Point,
-        PointerButton, PointerEvent, PointerKind, Runtime, RuntimeError,
+        CommandKey, CommandKeyInput, KeyAction, KeyCode, ModalScope, Modifiers, Point,
+        PointerButton, PointerEvent, PointerKind, Runtime, RuntimeError, host::HostIntegration,
     };
     #[cfg(not(target_arch = "wasm32"))]
     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -292,11 +302,15 @@ pub(crate) mod winit_bridge {
     }
 
     /// Raw input state of the primary window, kept across Bevy updates.
-    #[derive(Clone, Copy, Debug, Default)]
+    #[derive(Clone, Debug, Default)]
     pub(crate) struct RawInputState {
         window: Option<Entity>,
         /// Physical, because the scale can change while the pointer rests.
         pointer: PhysicalPosition<f64>,
+        /// Whether the pointer is in the window.
+        inside: bool,
+        /// Held buttons that were pressed outside the UI.
+        game_buttons: Vec<PointerButton>,
         /// Last native report. Without one, the runtime derives the modifiers
         /// from the held keys.
         modifiers: Option<Modifiers>,
@@ -305,8 +319,20 @@ pub(crate) mod winit_bridge {
     /// Outcome of forwarding one raw winit window event to `pert-ui`.
     #[derive(Clone, Copy, Debug, Default)]
     pub(crate) struct DispatchSummary {
-        pub(crate) pointer_handled: bool,
+        /// The UI got a button or the wheel.
+        pub(crate) ui_pointer: bool,
+        /// The game got a button.
+        pub(crate) game_button: bool,
         pub(crate) key_handled: bool,
+    }
+
+    impl DispatchSummary {
+        /// Adds a later event of the same update.
+        pub(crate) fn add(&mut self, later: Self) {
+            self.ui_pointer |= later.ui_pointer;
+            self.game_button |= later.game_button;
+            self.key_handled |= later.key_handled;
+        }
     }
 
     impl RawInputState {
@@ -336,6 +362,10 @@ pub(crate) mod winit_bridge {
                 host.flush_now()?;
             }
             if let WindowEvent::Focused(focused) = event {
+                if !focused {
+                    // Their releases may never arrive.
+                    self.game_buttons.clear();
+                }
                 host.set_focused(*focused);
                 return Ok(summary);
             }
@@ -353,10 +383,12 @@ pub(crate) mod winit_bridge {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     self.pointer = *position;
-                    summary.pointer_handled = self.point(runtime, PointerKind::Move)?;
+                    self.inside = true;
+                    self.point(runtime, PointerKind::Move)?;
                 }
                 WindowEvent::CursorLeft { .. } => {
-                    summary.pointer_handled = self.point(runtime, PointerKind::Leave)?;
+                    self.inside = false;
+                    self.point(runtime, PointerKind::Leave)?;
                 }
                 WindowEvent::MouseInput { state, button, .. } => {
                     let btn = mouse_button(*button);
@@ -364,7 +396,13 @@ pub(crate) mod winit_bridge {
                         ElementState::Pressed => PointerKind::Press(btn),
                         ElementState::Released => PointerKind::Release(btn),
                     };
-                    summary.pointer_handled = self.point(runtime, kind)?;
+                    self.game_buttons.retain(|held| *held != btn);
+                    summary.ui_pointer = self.point(runtime, kind)?;
+                    summary.game_button = !summary.ui_pointer;
+                    if summary.game_button && *state == ElementState::Pressed {
+                        self.game_buttons.push(btn);
+                        host.release_focus();
+                    }
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
                     let (dx, dy) = match delta {
@@ -377,8 +415,7 @@ pub(crate) mod winit_bridge {
                         }
                     };
                     if let Ok(scroll) = Point::new(dx as f32, dy as f32) {
-                        summary.pointer_handled =
-                            self.point(runtime, PointerKind::Scroll(scroll))?;
+                        summary.ui_pointer = self.point(runtime, PointerKind::Scroll(scroll))?;
                     }
                 }
                 WindowEvent::KeyboardInput {
@@ -393,15 +430,44 @@ pub(crate) mod winit_bridge {
             Ok(summary)
         }
 
-        /// Sends `kind` at the pointer and returns whether it was handled. A
+        /// Whether the pointer belongs to the UI in the update that `summary` is of.
+        pub(crate) fn wants_pointer(&self, host: &PertUiHost, summary: DispatchSummary) -> bool {
+            if summary.ui_pointer {
+                return true;
+            }
+            let runtime = host.runtime();
+            let state = runtime.interaction_state();
+            if state.pointer_captured || state.pointer_buttons_claimed || state.dragging {
+                return true;
+            }
+            // Also in the update that ends a drag of the game over a panel.
+            if summary.game_button || !self.game_buttons.is_empty() {
+                return false;
+            }
+            self.inside
+                && (matches!(
+                    state.modal_scope,
+                    ModalScope::Window | ModalScope::Application
+                ) || runtime
+                    .viewport()
+                    .to_logical(self.pointer.x, self.pointer.y)
+                    .is_ok_and(|point| runtime.pointer_hits_ui(point)))
+        }
+
+        /// Forgets the held buttons, after an error that cancelled all input.
+        pub(crate) fn cancel(&mut self) {
+            self.game_buttons.clear();
+        }
+
+        /// Sends `kind` at the pointer and returns whether the UI owns it. A
         /// position outside the coordinate range is ignored.
         fn point(&self, runtime: &mut Runtime, kind: PointerKind) -> Result<bool, RuntimeError> {
             let viewport = runtime.viewport();
             let Ok(point) = viewport.to_logical(self.pointer.x, self.pointer.y) else {
                 return Ok(false);
             };
-            let outcome = runtime.pointer_input(PointerEvent::new(point, kind))?;
-            Ok(outcome == InputOutcome::Handled)
+            let dispatch = runtime.dispatch_pointer(PointerEvent::new(point, kind))?;
+            Ok(dispatch.claimed_by_ui)
         }
 
         fn forward_key(

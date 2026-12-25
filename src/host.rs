@@ -192,6 +192,19 @@ impl PertUiHost {
         }
     }
 
+    /// Takes focus from the UI when a button is pressed outside it, so that keys
+    /// reach the game.
+    ///
+    /// Clearing focus cancels all held input, so a control that holds another
+    /// button keeps focus.
+    #[cfg(feature = "winit")]
+    pub(crate) fn release_focus(&mut self) {
+        let runtime = &mut self.runtime;
+        if runtime.focused().is_some() && !runtime.interaction_state().pointer_buttons_claimed {
+            runtime.clear_focus();
+        }
+    }
+
     /// Whether the window is currently neither occluded nor empty.
     pub(crate) const fn is_visible(&self) -> bool {
         self.visible

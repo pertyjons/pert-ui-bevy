@@ -102,7 +102,7 @@ schedule-based rendering in `Core2d`, `Core3d`, and `RenderGraph`):
      arbitration (preventing clicks from falling through panels into the game)
      requires a small host query in `pert-ui-runtime` distinguishing *over UI*,
      *pointer capture*, and *modal* (plus pass-through marking), combined with
-     press→drag→release ownership tracking in `pert-ui-bevy`.
+     press→drag→release ownership tracking in `pert-ui-bevy`. Done in 0.7.0.
 5. **IME, cursor, clipboard & reactive waking:**
    - Bevy 0.20 collapses a same-frame `Window::ime_enabled` `false → true`
      reset and hardcodes a `10×10` physical IME cursor area. Exact native IME
@@ -134,7 +134,7 @@ schedule-based rendering in `Core2d`, `Core3d`, and `RenderGraph`):
 
 Both are settled in `pert-ui` commit `ef856002`: `pert-ui-wgpu` builds against
 `wgpu` 30 and 31, and the runtime offers `pointer_hits_ui`, `dispatch_pointer` and
-a pass-through marker. This crate uses the first but not yet the second.
+a pass-through marker. This crate uses both.
 
 1. **`wgpu` compatibility policy:**
    - Preferred: test compiling `pert-ui-wgpu`'s extracted `SceneRenderer`
@@ -169,8 +169,8 @@ a pass-through marker. This crate uses the first but not yet the second.
 
 Done: input and viewport bridge, cursor sync, wake delivery and deadline timer,
 hidden windows, composite pass, clipboard, `examples/standalone` and
-`examples/hud_3d`. Remaining: IME, and complete HUD arbitration once
-`pert-ui-runtime` offers it.
+`examples/hud_3d`. HUD arbitration follows the owner that `dispatch_pointer` reports,
+and a resting pointer. Remaining: IME.
 
 Goal: prove the entire host integration in real desktop windows before touching
 `pert-ui-wgpu`.

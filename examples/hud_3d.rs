@@ -3,9 +3,9 @@
 //! Run it with `cargo run --example hud_3d`. Click the scene to recolor the
 //! cube, and press Space to pause it. Both ignore input the HUD has claimed.
 //!
-//! Known gap: only controls claim clicks. A click on the panel between them
-//! still reaches the scene, until `pert-ui` can tell a host what is under the
-//! pointer. The scene click counter makes this visible.
+//! The whole panel claims clicks, also between its controls. What fills the rest
+//! of the window is marked as pass-through, so clicks there reach the scene, as
+//! the click counter shows. Such a click also takes focus from the text field.
 //!
 //! Set `PERT_UI_SCREENSHOT` to a PNG path to save a screenshot and exit.
 
@@ -162,8 +162,11 @@ fn build_hud(host: &mut PertUiHost) -> Result<Hud, PertUiBevyError> {
     // Fades the panel and everything in it as one image.
     .opacity_signal(opacity.read_only());
 
-    // The column leaves the rest of the window empty and therefore transparent.
-    host.mount_tree(Container::page(Column::new([panel.key("panel")]).key("hud")).key("root"))?;
+    // The column leaves the rest of the window empty. It is there all the same, so
+    // it and the page must let the pointer through to the scene.
+    let hud = Column::new([panel.key("panel")]).key("hud");
+    let page = Container::page(hud.with_pass_through(true)).key("root");
+    host.mount_tree(page.with_pass_through(true))?;
     Ok(Hud {
         rotating,
         speed,

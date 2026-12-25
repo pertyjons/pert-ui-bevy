@@ -26,7 +26,10 @@ architecture and phased roadmap.
   main thread, drives `HostIntegration` with a monotonic real-time clock,
   produces immutable `Arc<DisplayList>` snapshots with a revision counter only
   when `needs_paint()` is true, and publishes `PertUiInputState` for game input
-  arbitration.
+  arbitration. Panels claim the pointer, also between their controls. Mark the
+  elements that fill the window of a HUD with `Element::with_pass_through`, or
+  the game gets no clicks; see `examples/hud_3d.rs`. A press outside the panels
+  releases keyboard focus.
 - **Presentation:** the `RenderApp` draws damaged `DisplayList` scenes with
   `pert-ui-wgpu` into a cached `Rgba8UnormSrgb` texture, and composites it over the
   window's cameras with premultiplied alpha. `pert-ui-cpu` fills the same texture

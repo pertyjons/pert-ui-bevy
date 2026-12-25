@@ -328,7 +328,7 @@ mod wake {
 mod input {
     use crate::{
         PertUiHost,
-        input::winit_bridge::{RawInputState, unshifted_key},
+        input::winit_bridge::{DispatchSummary, RawInputState, unshifted_key},
     };
     use pert_ui::{
         CommandKey, Component, Element, EventContext, FontSource, InputOutcome, KeyCode, Point,
@@ -399,6 +399,166 @@ mod input {
         let mut input = RawInputState::default();
         input.forward(&mut host, &press()).unwrap();
         assert!(host.runtime().now() >= Duration::from_millis(5));
+    }
+
+    use pert_ui::{
+        Constraints, MeasureContext, ReadSignal, Signal, Size,
+        prelude::{Column, Container, IntoElement},
+    };
+
+    fn button(state: ElementState, button: MouseButton) -> WindowEvent {
+        WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button,
+        }
+    }
+
+    fn moved(x: f64, y: f64) -> WindowEvent {
+        WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(x, y),
+        }
+    }
+
+    /// A square without controls.
+    struct Panel {
+        side: ReadSignal<f32>,
+        shown: f32,
+    }
+
+    impl Component for Panel {
+        fn update(&mut self, cx: &mut UpdateContext) -> Result<(), RuntimeError> {
+            self.shown = cx.read(&self.side)?;
+            Ok(())
+        }
+
+        fn measure(&self, _: &MeasureContext<'_>, _: Constraints) -> Result<Size, RuntimeError> {
+            Ok(Size::new(self.shown, self.shown)?)
+        }
+    }
+
+    /// A HUD with a panel in the upper left 100 x 100 pixels, and its side.
+    fn hud() -> (PertUiHost, RawInputState, Signal<f32>) {
+        let mut host = PertUiHost::new(FontSource::none());
+        host.sync_viewport(400, 400, 1.0).unwrap();
+        let side = host.runtime_mut().signal(100.0);
+        let panel = Panel {
+            side: side.read_only(),
+            shown: 0.0,
+        };
+        let column = Column::new([Element::new("panel", panel)]).key("hud");
+        let page = Container::page(column.with_pass_through(true)).key("root");
+        host.mount_tree(page.with_pass_through(true)).unwrap();
+        host.tick_at(Duration::ZERO).unwrap();
+        (host, RawInputState::default(), side)
+    }
+
+    /// Whether the UI wants the pointer in an update with `events`.
+    fn update(host: &mut PertUiHost, input: &mut RawInputState, events: &[WindowEvent]) -> bool {
+        let mut summary = DispatchSummary::default();
+        for event in events {
+            summary.add(input.forward(host, event).unwrap());
+        }
+        input.wants_pointer(host, summary)
+    }
+
+    const PRESSED: ElementState = ElementState::Pressed;
+    const RELEASED: ElementState = ElementState::Released;
+    const LEFT: MouseButton = MouseButton::Left;
+
+    #[test]
+    fn a_panel_without_controls_wants_the_pointer() {
+        let (mut host, mut input, _) = hud();
+        assert!(!update(&mut host, &mut input, &[]), "not in the window yet");
+        assert!(update(&mut host, &mut input, &[moved(50.0, 50.0)]));
+        assert!(update(&mut host, &mut input, &[]), "at rest");
+        assert!(update(&mut host, &mut input, &[button(PRESSED, LEFT)]));
+        // The UI keeps the button outside the panel until it is released.
+        assert!(update(&mut host, &mut input, &[moved(300.0, 300.0)]));
+        assert!(update(&mut host, &mut input, &[button(RELEASED, LEFT)]));
+        assert!(!update(&mut host, &mut input, &[]));
+        assert!(!update(&mut host, &mut input, &[button(PRESSED, LEFT)]));
+        let left = WindowEvent::CursorLeft {
+            device_id: DeviceId::dummy(),
+        };
+        update(
+            &mut host,
+            &mut input,
+            &[button(RELEASED, LEFT), moved(50.0, 50.0)],
+        );
+        assert!(!update(&mut host, &mut input, &[left]));
+    }
+
+    #[test]
+    fn a_drag_in_the_game_stays_there_over_a_panel() {
+        let (mut host, mut input, _) = hud();
+        let start = [moved(300.0, 300.0), button(PRESSED, LEFT)];
+        assert!(!update(&mut host, &mut input, &start));
+        assert!(!update(&mut host, &mut input, &[moved(50.0, 50.0)]));
+        // The game sees the end of its drag, also with motion after it.
+        let end = [button(RELEASED, LEFT), moved(51.0, 50.0)];
+        assert!(!update(&mut host, &mut input, &end));
+        assert!(update(&mut host, &mut input, &[]));
+    }
+
+    #[test]
+    fn a_whole_click_in_one_update_has_the_right_owner() {
+        let click = |x| {
+            [
+                moved(x, 50.0),
+                button(PRESSED, LEFT),
+                button(RELEASED, LEFT),
+            ]
+        };
+        let (mut host, mut input, _) = hud();
+        assert!(update(&mut host, &mut input, &click(50.0)));
+        assert!(!update(&mut host, &mut input, &click(300.0)));
+    }
+
+    #[test]
+    fn a_panel_that_opens_under_a_resting_pointer_wants_it() {
+        let (mut host, mut input, side) = hud();
+        assert!(!update(&mut host, &mut input, &[moved(300.0, 300.0)]));
+        side.set(400.0).unwrap();
+        host.flush_now().unwrap();
+        assert!(update(&mut host, &mut input, &[]));
+    }
+
+    #[test]
+    fn a_press_in_the_game_releases_the_focus_of_the_ui() {
+        let (mut host, mut input, _) = hud();
+        let field = Element::new("field", super::Focusable).with_pass_through(true);
+        let field = host.mount_tree(field).unwrap();
+        host.flush_now().unwrap();
+        host.runtime_mut().focus(&field).unwrap();
+
+        let on_panel = [moved(50.0, 50.0), button(PRESSED, LEFT)];
+        update(&mut host, &mut input, &on_panel);
+        assert_eq!(host.runtime().focused(), Some(field.clone()));
+        // The panel still holds the left button.
+        let right = button(PRESSED, MouseButton::Right);
+        update(&mut host, &mut input, &[moved(300.0, 300.0), right]);
+        assert_eq!(host.runtime().focused(), Some(field));
+        update(&mut host, &mut input, &[button(RELEASED, LEFT)]);
+        update(&mut host, &mut input, &[button(PRESSED, LEFT)]);
+        assert_eq!(host.runtime().focused(), None);
+    }
+
+    #[test]
+    fn a_lost_focus_ends_a_drag_in_the_game() {
+        let (mut host, mut input, _) = hud();
+        let start = [
+            moved(300.0, 300.0),
+            button(PRESSED, LEFT),
+            moved(50.0, 50.0),
+        ];
+        assert!(!update(&mut host, &mut input, &start));
+        assert!(update(
+            &mut host,
+            &mut input,
+            &[WindowEvent::Focused(false)]
+        ));
     }
 
     struct PressRecorder(Rc<RefCell<Vec<Point>>>);

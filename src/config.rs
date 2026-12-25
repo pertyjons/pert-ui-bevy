@@ -11,6 +11,9 @@ pub enum BackgroundPolicy {
     Theme,
     /// Clear the UI target to transparent black so Bevy 2D/3D cameras remain
     /// visible behind non-opaque UI regions (typical for game HUD overlays).
+    ///
+    /// Transparent elements still claim the pointer: see
+    /// [`crate::PertUiInputState::wants_pointer`].
     Transparent,
 }
 
