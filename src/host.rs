@@ -1,0 +1,256 @@
+//! Main-thread (`!Send`) host owning [`pert_ui::Runtime`].
+
+use crate::{BackgroundPolicy, PertUiBevyError, PertUiFrame};
+use pert_ui::{
+    Color, ColorRole, DrawError, Element, PhysicalExtent, Runtime, ThemeMode, Viewport, WidgetId,
+    host::{HostIntegration, PresentationStatus, WindowError},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Maximum number of bounded flushes attempted within a single frame when
+/// `Runtime::paint` reports [`DrawError::PendingUpdates`].
+///
+/// Matches the bound used by `pert-ui`'s native and web hosts so chained
+/// commands and derived bindings settle within one frame without risking an
+/// infinite loop.
+pub const MAX_SETTLE_FLUSHES: usize = 8;
+
+/// Main-thread Bevy `NonSend` host around a [`pert_ui::Runtime`].
+///
+/// `Runtime` is deliberately `!Send` (`Rc`/`RefCell`). Insert or access
+/// `PertUiHost` only through `NonSend<PertUiHost>` / `NonSendMut<PertUiHost>`
+/// systems on Bevy's main thread.
+pub struct PertUiHost {
+    runtime: Runtime,
+    background: BackgroundPolicy,
+    started_at: Instant,
+    last_elapsed: Duration,
+    last_viewport: Option<(u32, u32, u32)>,
+    revision: u64,
+    latest_frame: Option<PertUiFrame>,
+    shutdown_errors: Vec<pert_ui::RuntimeError>,
+    shut_down: bool,
+}
+
+impl std::fmt::Debug for PertUiHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PertUiHost")
+            .field("background", &self.background)
+            .field("last_elapsed", &self.last_elapsed)
+            .field("revision", &self.revision)
+            .field("has_frame", &self.latest_frame.is_some())
+            .field("shut_down", &self.shut_down)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PertUiHost {
+    /// Creates a host owning a new [`Runtime`] configured with `font_source`
+    /// and `background`.
+    #[must_use]
+    pub fn new(font_source: pert_ui::FontSource, background: BackgroundPolicy) -> Self {
+        let runtime = Runtime::with_fonts(font_source);
+        if background == BackgroundPolicy::Transparent
+            && let Ok(transparent) = Color::from_linear(0.0, 0.0, 0.0, 0.0)
+            && let Ok(theme) = runtime.theme().theme()
+        {
+            let theme = theme
+                .with_color(ThemeMode::Dark, ColorRole::Background, transparent)
+                .with_color(ThemeMode::Light, ColorRole::Background, transparent);
+            let _ = runtime.theme().set_theme(theme);
+        }
+        Self {
+            runtime,
+            background,
+            started_at: Instant::now(),
+            last_elapsed: Duration::ZERO,
+            last_viewport: None,
+            revision: 0,
+            latest_frame: None,
+            shutdown_errors: Vec::new(),
+            shut_down: false,
+        }
+    }
+
+    /// Borrows the underlying `pert-ui` runtime.
+    #[must_use]
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
+    /// Mutably borrows the underlying `pert-ui` runtime for mounting trees,
+    /// creating signals, or configuring themes on the main thread.
+    #[must_use]
+    pub fn runtime_mut(&mut self) -> &mut Runtime {
+        &mut self.runtime
+    }
+
+    /// Convenience wrapper around [`Runtime::mount_tree`].
+    ///
+    /// # Errors
+    /// Forwards any [`pert_ui::RuntimeError`] from [`Runtime::mount_tree`].
+    pub fn mount_tree(&mut self, root: Element) -> Result<WidgetId, PertUiBevyError> {
+        Ok(self.runtime.mount_tree(root)?)
+    }
+
+    /// Updates the runtime's primary viewport from physical pixel dimensions
+    /// and display scale factor when changed.
+    ///
+    /// Returns `Ok(true)` if the viewport changed, or `Ok(false)` if unchanged
+    /// or empty (zero width or height marks the window hidden until nonzero).
+    ///
+    /// # Errors
+    /// Returns [`PertUiBevyError::Geometry`] or [`PertUiBevyError::Runtime`]
+    /// if the extent or scale is rejected by `pert-ui`.
+    pub fn sync_viewport(
+        &mut self,
+        physical_width: u32,
+        physical_height: u32,
+        scale_factor: f64,
+    ) -> Result<bool, PertUiBevyError> {
+        if self.shut_down || self.runtime.is_closed() {
+            return Ok(false);
+        }
+        if physical_width == 0 || physical_height == 0 {
+            if self.last_viewport.is_some() {
+                self.last_viewport = None;
+                self.runtime.set_window_visible(false)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        let scale_key = (scale_factor as f32).to_bits();
+        let next_key = (physical_width, physical_height, scale_key);
+        if self.last_viewport == Some(next_key) {
+            return Ok(false);
+        }
+        let extent = PhysicalExtent::new(physical_width, physical_height);
+        let viewport = Viewport::from_physical(extent, scale_factor)?;
+        self.runtime.set_window_visible(true)?;
+        self.runtime.set_viewport(viewport)?;
+        self.last_viewport = Some(next_key);
+        Ok(true)
+    }
+
+    /// Advances the host using a monotonic real-time clock, flushes pending UI
+    /// updates, refuses unsupported multi-window presentation requests (Phase 1
+    /// behavior), and paints a new [`PertUiFrame`] only when `needs_paint()` is
+    /// true.
+    ///
+    /// Returns `Ok(Some(frame))` when a new revision was produced, or `Ok(None)`
+    /// when the UI scene was unchanged.
+    ///
+    /// # Errors
+    /// Returns runtime, draw, or [`PertUiBevyError::UnsettledScene`] errors;
+    /// on error the previous [`Self::latest_frame`] remains intact.
+    pub fn tick_now(&mut self) -> Result<Option<PertUiFrame>, PertUiBevyError> {
+        let elapsed = self.started_at.elapsed().max(self.last_elapsed);
+        self.tick_at(elapsed)
+    }
+
+    /// Deterministic version of [`Self::tick_now`] taking an explicit monotonic
+    /// elapsed timestamp (useful for headless tests).
+    ///
+    /// # Errors
+    /// Returns runtime, draw, or [`PertUiBevyError::UnsettledScene`] errors.
+    pub fn tick_at(&mut self, now: Duration) -> Result<Option<PertUiFrame>, PertUiBevyError> {
+        if self.shut_down || self.runtime.is_closed() {
+            return Ok(None);
+        }
+        let now = now.max(self.last_elapsed);
+        self.last_elapsed = now;
+
+        let _report = self.runtime.flush_windows(now)?;
+        self.reject_unsupported_presentation_requests()?;
+
+        if !self.runtime.needs_paint() {
+            return Ok(None);
+        }
+
+        // Bounded settle loop: `paint()` may return `PendingUpdates` if
+        // derived bindings or queued commands scheduled follow-up work.
+        for _ in 0..MAX_SETTLE_FLUSHES {
+            match self.runtime.paint() {
+                Ok(scene) => {
+                    self.revision = self.revision.wrapping_add(1);
+                    let extent = scene.viewport().frame_extent();
+                    let frame = PertUiFrame::new(self.revision, Arc::new(scene), extent);
+                    self.latest_frame = Some(frame.clone());
+                    return Ok(Some(frame));
+                }
+                Err(DrawError::PendingUpdates) => {
+                    let _ = self.runtime.flush_windows(now)?;
+                    self.reject_unsupported_presentation_requests()?;
+                    if !self.runtime.needs_paint() {
+                        return Ok(None);
+                    }
+                }
+                Err(err) => return Err(PertUiBevyError::Draw(err)),
+            }
+        }
+
+        Err(PertUiBevyError::UnsettledScene {
+            flushes: MAX_SETTLE_FLUSHES,
+        })
+    }
+
+    /// Earliest upcoming `pert-ui` deadline (timers, animations, live sources),
+    /// relative to the runtime's monotonic clock.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Duration> {
+        self.runtime.application_deadline()
+    }
+
+    /// Current revision counter (0 before the first painted frame).
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Most recently painted frame, if any.
+    #[must_use]
+    pub fn latest_frame(&self) -> Option<&PertUiFrame> {
+        self.latest_frame.as_ref()
+    }
+
+    /// Whether [`Self::shutdown`] has already run.
+    #[must_use]
+    pub const fn is_shut_down(&self) -> bool {
+        self.shut_down
+    }
+
+    /// Shuts down the `pert-ui` runtime and drains retained shutdown errors.
+    ///
+    /// Safe to call more than once; subsequent calls return an empty slice.
+    pub fn shutdown(&mut self) -> &[pert_ui::RuntimeError] {
+        if !self.shut_down {
+            self.runtime.shutdown();
+            self.shutdown_errors = self.runtime.take_shutdown_errors();
+            self.shut_down = true;
+        }
+        &self.shutdown_errors
+    }
+
+    fn reject_unsupported_presentation_requests(&mut self) -> Result<(), PertUiBevyError> {
+        if !self.runtime.has_presentation_requests() {
+            return Ok(());
+        }
+        for request in self.runtime.take_presentation_requests()? {
+            let _ = request.complete(PresentationStatus::Failed(WindowError::Cancelled));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PertUiHost {
+    fn drop(&mut self) {
+        if !self.shut_down {
+            self.runtime.shutdown();
+            let _ = self.runtime.take_shutdown_errors();
+            self.shut_down = true;
+        }
+    }
+}

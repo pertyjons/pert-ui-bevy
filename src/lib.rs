@@ -1,0 +1,34 @@
+//! 2D Bevy 0.20 host and rendering plugin for [`pert_ui`].
+//!
+//! This crate drives the full `pert-ui` engine (`pert-ui-core`,
+//! `pert-ui-runtime`, `pert-ui-widgets`, `pert-ui-scene`) through
+//! [`pert_ui::host::HostIntegration`] while Bevy owns the application loop,
+//! windows, and presentation.
+//!
+//! See `plans/bevy-0.20-plugin-plan.md` for the phased architecture and roadmap.
+
+mod config;
+mod error;
+mod host;
+mod input;
+mod plugin;
+mod render;
+#[cfg(test)]
+mod tests;
+
+pub use config::{BackgroundPolicy, PertUiConfig};
+pub use error::PertUiBevyError;
+pub use host::{MAX_SETTLE_FLUSHES, PertUiHost};
+pub use input::{PertUiInputState, map_cursor_icon};
+pub use plugin::{PertUiDiagnostics, PertUiPlugin, PertUiSystems};
+#[cfg(feature = "cpu")]
+pub use render::PertUiCpuPresenter;
+pub use render::{PertUiFrame, PertUiLatestFrame, PertUiTexture};
+
+// Compile-time guarantee that `DisplayList` and `PertUiFrame` can cross from
+// Bevy's `MainWorld` into `RenderApp` during `ExtractSchedule`.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<pert_ui_scene::DisplayList>();
+    assert_send_sync::<PertUiFrame>();
+};
