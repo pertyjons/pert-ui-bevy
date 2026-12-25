@@ -13,8 +13,14 @@ python3 -m http.server --bind 127.0.0.1 -d apps/web-demos/dist 8080
 
 Then open <http://127.0.0.1:8080/>, which starts Farseed. `?seed=1234` opens
 another of its star systems, and `?demo=standalone` or `?demo=hud_3d` another
-example. Rendering uses WebGL 2. If `wasm-opt` is
-installed, the build uses it to make the module smaller.
+example. If `wasm-opt` is installed, the build uses it to make the module smaller.
+
+## WebGPU is required
+
+Both Bevy and the UI are drawn with WebGPU. There is no WebGL 2 version, since
+that lacks the storage buffers `pert-ui-wgpu` uses. The page asks the browser for
+a graphics adapter first, and explains what is missing if there is none. Browsers
+offer WebGPU only over HTTPS and from localhost.
 
 ## Differences from the desktop
 

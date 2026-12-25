@@ -42,11 +42,12 @@ Per-frame data flow, wired in `src/plugin.rs`:
    and scale reach the runtime first, then `RawWinitWindowEvent`s are forwarded
    in arrival order (`src/input.rs`, `winit_bridge`).
 2. `PostUpdate`: `Flush`, `Render`, `SyncWindowState`. `PertUiHost::tick_now`
-   paints into `PertUiLatestFrame`, `PertUiCpuPresenter` rasterizes that into
-   the `PertUiTexture` image, and the cursor icon is synced to the window. After
+   paints into `PertUiLatestFrame`, `PertUiGpuPresenter` sends that to the render
+   world, or `PertUiCpuPresenter` rasterizes it into the `PertUiTexture` image, and the cursor icon is synced to the window. After
    `Flush`, the next UI deadline goes to the wake thread (`src/wake.rs`).
 3. `Last`: runtime shutdown on `AppExit`, with `Drop` as the fallback.
-4. `RenderApp`: `src/present.rs` (feature `present`) blits the texture onto the
+4. `RenderApp`: `src/gpu/scenes.rs` (feature `gpu`) draws new scenes into their
+   textures before any camera. `src/present.rs` (feature `present`) blits the texture onto the
    primary window's camera output, once per frame after `camera_driver`.
 
 Only the primary window is handled, and it needs a camera, since Bevy presents
@@ -55,14 +56,15 @@ nothing without one. IME integration is missing.
 `apps/web-demos` is a separate, unpublished package that compiles the files in
 `examples/` for a browser. Keep demo code in `examples/`, so that both platforms
 run the same demos, and page-specific code in that package. On `wasm32` the
-library has no wake thread and no clipboard.
+library has no wake thread and no clipboard. Browsers must offer WebGPU: WebGL 2 is
+deliberately not supported, so report it as an error and add no workaround.
 
 ## Invariants
 
 - **Threading:** `pert_ui::Runtime` is `!Send`; reach `PertUiHost` only through
   `NonSend`/`NonSendMut`. The render world only gets the texture's `AssetId`.
   `PertUiFrame` (`Arc<DisplayList>` plus revision) is asserted `Send + Sync` in
-  `src/lib.rs`, so that a GPU renderer can take it there later.
+  `src/lib.rs`, since the GPU renderer takes it there.
 - **Revision gating:** the revision increases only on an actual paint, and
   downstream stages skip an unchanged revision. A static UI must cost no repaint
   or upload.
@@ -70,6 +72,9 @@ library has no wake thread and no clipboard.
   at most `MAX_SETTLE_FLUSHES` times.
 - **Clock:** the UI runs on monotonic real time, never Bevy's virtual or pausable
   time. Take `Instant` from `bevy_platform`; the one in `std` panics on `wasm32`.
+- **Render device:** Bevy can replace it. Keep the scenes, and rebuild what belongs
+  to the old device in `RenderStartup`. Compare textures by Bevy's `TextureId`:
+  `wgpu` identities repeat between instances.
 - **Color:** the texture is `Rgba8UnormSrgb` with premultiplied alpha. Composite
   it with premultiplied blending, never straight alpha.
 - **Composite target:** draw to the camera's `ViewTarget` output, not to
@@ -171,6 +176,7 @@ cargo test
 cargo test host_paints_only_when_damaged    # single test, by name substring
 cargo test --example farseed                # the tests of that example
 cargo run --example farseed                 # the showcase; -- 1234 --1984 --bridge, --galaxy, --market, --ship, --about
+cargo test gpu -- --ignored                 # needs a GPU: device, size, and the picture against the CPU's
 cargo run --example standalone              # needs a desktop session
 cargo run --example hud_3d                  # HUD, arbitration, signals and ECS
 PERT_UI_SCREENSHOT=/path/ui.png cargo run --example standalone   # save and exit
@@ -183,15 +189,16 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | Ordinary implementation | Format, Clippy, tests, rustdoc. |
 | Features, dependencies or `#[cfg]` code | The above plus the reduced feature sets below. |
 | `apps/web-demos`, examples or `wasm32` code | The above plus the web checks below, and a look at the demos in a browser. |
-| Windowing, input or rendering | The above plus a run in a real window; headless tests do not establish native behavior. State it when that was not done. |
+| Windowing, input or rendering | The above plus the ignored GPU tests and a run in a real window; headless tests do not establish native behavior. State it when that was not done. |
 
 ```bash
 cargo clippy --all-targets --no-default-features
 cargo clippy --all-targets --no-default-features --features cpu
+cargo clippy --all-targets --no-default-features --features gpu
 cargo clippy --all-targets --no-default-features --features present
 cargo clippy --all-targets --no-default-features --features clipboard
 cargo clippy --all-targets --no-default-features --features winit,wayland
-cargo clippy --lib --no-default-features --features clipboard,cpu,present,winit,wayland
+cargo clippy --lib --no-default-features --features clipboard,cpu,gpu,present,winit,wayland
 cargo test --no-default-features
 ```
 

@@ -1,10 +1,12 @@
 use crate::{BackgroundPolicy, PertUiHost, map_cursor_icon};
+#[cfg(any(feature = "cpu", feature = "present"))]
+use crate::{PertUiConfig, PertUiDiagnostics, PertUiPlugin};
 #[cfg(feature = "cpu")]
-use crate::{
-    PertUiConfig, PertUiDiagnostics, PertUiLatestFrame, PertUiPlugin, PertUiSystems, PertUiTexture,
-};
+use crate::{PertUiLatestFrame, PertUiSystems, PertUiTexture};
+#[cfg(any(feature = "cpu", feature = "present"))]
+use bevy_app::App;
 #[cfg(feature = "cpu")]
-use bevy_app::{App, AppExit, PostUpdate};
+use bevy_app::{AppExit, PostUpdate};
 #[cfg(feature = "cpu")]
 use bevy_asset::{AssetEventSystems, Assets};
 #[cfg(feature = "cpu")]
@@ -605,5 +607,172 @@ mod clipboard {
             matches!(result, Ok(()) | Err(ClipboardError::NoText)),
             "{result:?}"
         );
+    }
+}
+
+/// Drawing with a real render device, but without a window.
+#[cfg(all(
+    feature = "gpu",
+    any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_arch = "wasm32"
+    )
+))]
+mod gpu {
+    use super::SolidPanel;
+    use crate::{
+        PertUiConfig, PertUiDiagnostics, PertUiGpuPresenter, PertUiHost, PertUiPlugin,
+        PertUiTexture, UiRenderer,
+    };
+    use bevy::{
+        prelude::*,
+        render::{
+            error_handler::{RenderErrorHandler, RenderErrorPolicy},
+            gpu_readback::{Readback, ReadbackComplete},
+            pipelined_rendering::PipelinedRenderingPlugin,
+            render_resource::PollType,
+            renderer::RenderDevice,
+            settings::RenderCreation,
+        },
+        window::{ExitCondition, PrimaryWindow, WindowPlugin, WindowResolution},
+    };
+    use pert_ui::{Element, FontSource};
+    use std::time::Duration;
+
+    #[derive(Default, Resource)]
+    struct Pixels(Vec<u8>);
+
+    fn app(renderer: UiRenderer) -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: None,
+                    exit_condition: ExitCondition::DontExit,
+                    ..default()
+                })
+                .disable::<bevy::winit::WinitPlugin>()
+                .disable::<PipelinedRenderingPlugin>(),
+            PertUiPlugin::with_config(
+                PertUiConfig::new()
+                    .with_font_source(FontSource::none())
+                    .with_renderer(renderer),
+            ),
+        ));
+        app.finish();
+        app.cleanup();
+        app.world_mut().spawn((
+            Window {
+                resolution: WindowResolution::new(64, 16),
+                ..default()
+            },
+            PrimaryWindow,
+        ));
+        app
+    }
+
+    fn mount(app: &mut App, color: pert_ui::Color) {
+        let mut host = app.world_mut().non_send_mut::<PertUiHost>();
+        host.mount_tree(Element::new("root", SolidPanel(color)))
+            .unwrap();
+    }
+
+    fn image(app: &App) -> Handle<Image> {
+        let texture = app.world().resource::<PertUiTexture>();
+        texture.image().unwrap().clone()
+    }
+
+    /// The first pixel and the number of bytes of the UI on the GPU.
+    fn drawn(app: &mut App) -> ([u8; 4], usize) {
+        app.insert_resource(Pixels::default());
+        let image = image(app);
+        let reader = app
+            .world_mut()
+            .spawn(Readback::texture(image))
+            .observe(|done: On<ReadbackComplete>, mut pixels: ResMut<Pixels>| {
+                pixels.0.clone_from(&done.data);
+            })
+            .id();
+        for _ in 0..500 {
+            app.update();
+            if !app.world().resource::<Pixels>().0.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        app.world_mut().despawn(reader);
+        let pixels = &app.world().resource::<Pixels>().0;
+        (pixels[..4].try_into().unwrap(), pixels.len())
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_gpu_follows_the_ui_and_its_size() {
+        let red = pert_ui::Color::from_srgb8(255, 0, 0, 255);
+        let mut app = app(UiRenderer::Automatic);
+        mount(&mut app, red);
+        app.update();
+        assert!(app.world().contains_resource::<PertUiGpuPresenter>());
+        let first = image(&app);
+        let images = app.world().resource::<Assets<Image>>();
+        assert!(images.get(&first).unwrap().data.is_none());
+        assert_eq!(drawn(&mut app), ([255, 0, 0, 255], 64 * 16 * 4));
+
+        let mut windows = app.world_mut().query::<&mut Window>();
+        let mut window = windows.single_mut(app.world_mut()).unwrap();
+        window.resolution.set_physical_resolution(128, 32);
+        assert_eq!(drawn(&mut app).1, 128 * 32 * 4);
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+        assert_eq!(image(&app), first);
+
+        let diagnostics = app.world().resource::<PertUiDiagnostics>();
+        assert_eq!(diagnostics.last_error(), None);
+    }
+
+    /// Nothing is read before the loss: Bevy's readback keeps buffers of the old
+    /// device, and panics.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_new_device_draws_the_scene_again_without_a_repaint() {
+        let mut app = app(UiRenderer::Automatic);
+        mount(&mut app, pert_ui::Color::from_srgb8(255, 0, 0, 255));
+        app.update();
+        app.insert_resource(RenderErrorHandler(|_, _, _| {
+            RenderErrorPolicy::Recover(RenderCreation::default())
+        }));
+        let revision = app.world().resource::<PertUiTexture>().uploaded_revision();
+        let device = app.world().resource::<RenderDevice>().clone();
+        // Devices of different `wgpu` instances can have equal identities.
+        let replaced = |app: &App| app.world().resource_ref::<RenderDevice>().last_changed();
+        let before = replaced(&app);
+        device.wgpu_device().destroy();
+        for _ in 0..200 {
+            // Bevy learns of the loss while the old device is polled.
+            device.poll(PollType::Poll).ok();
+            app.update();
+            if replaced(&app) != before {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_ne!(replaced(&app), before);
+        assert_eq!(drawn(&mut app), ([255, 0, 0, 255], 64 * 16 * 4));
+        let texture = app.world().resource::<PertUiTexture>();
+        assert_eq!(texture.uploaded_revision(), revision);
+        let diagnostics = app.world().resource::<PertUiDiagnostics>();
+        assert_eq!(diagnostics.last_error(), None);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn the_cpu_draws_when_it_is_chosen() {
+        let mut app = app(UiRenderer::Cpu);
+        mount(&mut app, pert_ui::Color::ACCENT);
+        app.update();
+        assert!(!app.world().contains_resource::<PertUiGpuPresenter>());
+        #[cfg(feature = "cpu")]
+        assert!(app.world().resource::<PertUiTexture>().image().is_some());
     }
 }

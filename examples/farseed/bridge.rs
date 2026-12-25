@@ -30,7 +30,8 @@ use pert_ui::{
     prelude::*,
 };
 use pert_ui_bevy::{
-    BackgroundPolicy, PertUiBevyError, PertUiCpuPresenter, PertUiHost, PertUiTexture,
+    BackgroundPolicy, PertUiBevyError, PertUiCpuPresenter, PertUiGpuPresenter, PertUiHost,
+    PertUiTexture,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -572,6 +573,7 @@ pub(crate) fn operate(
     console: NonSend<Console>,
     time: Res<Time>,
     parts: Res<DeckParts>,
+    gpu: Option<ResMut<PertUiGpuPresenter>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) -> Result {
@@ -590,10 +592,13 @@ pub(crate) fn operate(
     let Some(frame) = bridge.host.latest_frame() else {
         return Ok(());
     };
-    if bridge
-        .presenter
-        .sync_frame(frame, &mut bridge.texture, &mut images)?
-    {
+    let painted = match gpu {
+        Some(mut gpu) => gpu.sync_frame(frame, &mut bridge.texture, &mut images),
+        None => bridge
+            .presenter
+            .sync_frame(frame, &mut bridge.texture, &mut images)?,
+    };
+    if painted {
         // Also when the image is the same, for its new pixels to be bound.
         if let Some(mut face) = materials.get_mut(&parts.face) {
             face.base_color_texture = bridge.texture.image().cloned();

@@ -12,6 +12,8 @@
       nav a { color: #9aa3b2; text-decoration: none; }
       nav a[aria-current] { color: inherit; font-weight: 600; }
       #status { margin-left: auto; }
+      #unsupported { max-width: 40rem; margin: 15vh auto; padding: 0 1rem; line-height: 1.5; }
+      [hidden] { display: none !important; }
       #stage { flex: 1; min-height: 0; overflow: hidden; }
       canvas { display: block; outline: none; }
     </style>
@@ -24,6 +26,17 @@
       <span id="status" role="status">Loading…</span>
     </nav>
     <main id="stage"><canvas id="demo" aria-label="pert-ui-bevy demo"></canvas></main>
+    <section id="unsupported" role="alert" hidden>
+      <h1>These demos need WebGPU</h1>
+      <p>
+        This browser offers no WebGPU, or no graphics adapter for it. There is no
+        WebGL 2 version.
+      </p>
+      <p>
+        Try the latest version of your browser, and check that hardware
+        acceleration is on. The page must be opened over HTTPS or from localhost.
+      </p>
+    </section>
     <script type="module" src="./app.js"></script>
   </body>
 </html>

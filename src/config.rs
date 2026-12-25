@@ -14,13 +14,31 @@ pub enum BackgroundPolicy {
     Transparent,
 }
 
+/// What draws the UI into [`crate::PertUiTexture`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum UiRenderer {
+    /// The GPU, if the `gpu` feature is enabled and both the platform and Bevy's
+    /// render device support it. Otherwise the CPU, if the `cpu` feature is
+    /// enabled.
+    ///
+    /// In a browser the GPU requires WebGPU, and Bevy's `webgpu` feature. WebGL 2 is
+    /// not supported, and is reported in [`crate::PertUiDiagnostics`].
+    #[default]
+    Automatic,
+    /// The CPU. Without the `cpu` feature nothing is drawn.
+    Cpu,
+    /// Nothing. The scenes are still painted into [`crate::PertUiLatestFrame`].
+    Disabled,
+}
+
 /// Configuration for [`crate::PertUiPlugin`].
 #[must_use = "pass `PertUiConfig` to `PertUiPlugin::with_config`"]
 pub struct PertUiConfig {
     pub(crate) font_source: FontSource,
     pub(crate) background: BackgroundPolicy,
     pub(crate) sync_cursor_icon: bool,
-    pub(crate) enable_cpu_texture: bool,
+    pub(crate) renderer: UiRenderer,
     pub(crate) present_to_window: bool,
 }
 
@@ -29,7 +47,7 @@ impl std::fmt::Debug for PertUiConfig {
         f.debug_struct("PertUiConfig")
             .field("background", &self.background)
             .field("sync_cursor_icon", &self.sync_cursor_icon)
-            .field("enable_cpu_texture", &self.enable_cpu_texture)
+            .field("renderer", &self.renderer)
             .field("present_to_window", &self.present_to_window)
             .finish_non_exhaustive()
     }
@@ -45,7 +63,7 @@ impl Default for PertUiConfig {
             font_source,
             background: BackgroundPolicy::Theme,
             sync_cursor_icon: true,
-            enable_cpu_texture: cfg!(feature = "cpu"),
+            renderer: UiRenderer::Automatic,
             present_to_window: cfg!(feature = "present"),
         }
     }
@@ -79,11 +97,9 @@ impl PertUiConfig {
         self
     }
 
-    /// Enables or disables Phase 1 CPU rasterization into a Bevy `Image` asset.
-    ///
-    /// Without the `cpu` feature the setting has no effect.
-    pub const fn with_cpu_texture(mut self, enabled: bool) -> Self {
-        self.enable_cpu_texture = enabled;
+    /// Selects what draws the UI into [`crate::PertUiTexture`].
+    pub const fn with_renderer(mut self, renderer: UiRenderer) -> Self {
+        self.renderer = renderer;
         self
     }
 
@@ -114,9 +130,9 @@ impl PertUiConfig {
         self.present_to_window
     }
 
-    /// Whether Phase 1 CPU texture rasterization is enabled.
+    /// What is configured to draw the UI.
     #[must_use]
-    pub const fn cpu_texture_enabled(&self) -> bool {
-        self.enable_cpu_texture
+    pub const fn renderer(&self) -> UiRenderer {
+        self.renderer
     }
 }

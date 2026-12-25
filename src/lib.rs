@@ -11,6 +11,8 @@
 mod clipboard;
 mod config;
 mod error;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod host;
 mod input;
 mod plugin;
@@ -22,8 +24,10 @@ mod tests;
 #[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
 mod wake;
 
-pub use config::{BackgroundPolicy, PertUiConfig};
+pub use config::{BackgroundPolicy, PertUiConfig, UiRenderer};
 pub use error::PertUiBevyError;
+#[cfg(feature = "gpu")]
+pub use gpu::PertUiGpuPresenter;
 pub use host::{MAX_SETTLE_FLUSHES, PertUiHost};
 pub use input::{PertUiInputState, map_cursor_icon};
 pub use plugin::{PertUiDiagnostics, PertUiPlugin, PertUiSystems};

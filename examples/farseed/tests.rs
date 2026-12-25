@@ -20,7 +20,11 @@ use pert_ui::{
     testing::{Driver, PointerKind},
 };
 use pert_ui_bevy::PertUiHost;
-use std::collections::HashSet;
+use pert_ui_bevy::{
+    BackgroundPolicy, PertUiConfig, PertUiCpuPresenter, PertUiDiagnostics, PertUiFrame,
+    PertUiGpuPresenter, PertUiPlugin, PertUiTexture,
+};
+use std::{collections::HashSet, time::Duration};
 
 fn seed(number: i64) -> Seed {
     Seed::try_from(number).unwrap()
@@ -817,4 +821,117 @@ fn the_gauges_follow_the_ship() {
     assert_ne!(bridge.meters.heading.get().unwrap(), before);
     let hold = bridge.meters.hold.get().unwrap();
     assert_eq!((hold.share, hold.text.as_str()), (0.25, "10 / 40 t"));
+}
+
+/// Bevy with a render device but no window.
+fn app_with_gpu() -> App {
+    use bevy::{render::pipelined_rendering::PipelinedRenderingPlugin, winit::WinitPlugin};
+    let mut app = App::new();
+    app.add_plugins((
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            })
+            .disable::<WinitPlugin>()
+            .disable::<PipelinedRenderingPlugin>(),
+        PertUiPlugin::with_config(PertUiConfig::new().with_font_source(FontSource::none())),
+    ));
+    app.finish();
+    app.cleanup();
+    app.update();
+    app
+}
+
+fn send(app: &mut App, frame: &PertUiFrame, texture: &mut PertUiTexture) -> bool {
+    app.world_mut()
+        .resource_scope(|world, mut gpu: Mut<PertUiGpuPresenter>| {
+            gpu.sync_frame(frame, texture, &mut world.resource_mut::<Assets<Image>>())
+        })
+}
+
+/// The pixels of an image on the GPU.
+fn pixels(app: &mut App, image: Handle<Image>) -> Vec<u8> {
+    use bevy::render::gpu_readback::{Readback, ReadbackComplete};
+    #[derive(Default, bevy::prelude::Resource)]
+    struct Read(Vec<u8>);
+    app.insert_resource(Read::default());
+    let reader = app
+        .world_mut()
+        .spawn(Readback::texture(image))
+        .observe(|done: On<ReadbackComplete>, mut read: ResMut<Read>| {
+            read.0.clone_from(&done.data);
+        })
+        .id();
+    for _ in 0..200 {
+        app.update();
+        if !app.world().resource::<Read>().0.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    app.world_mut().despawn(reader);
+    app.world_mut().remove_resource::<Read>().unwrap().0
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn the_gpu_draws_the_same_picture_as_the_cpu() {
+    let mut app = app_with_gpu();
+    let (mut host, console, mut bridge) = on_the_bridge();
+    host.apply_background(BackgroundPolicy::Transparent)
+        .unwrap();
+    let mut time = Duration::ZERO;
+    for page in [
+        Page::Planet,
+        Page::Galaxy,
+        Page::Market,
+        Page::Ship,
+        Page::Bridge,
+    ] {
+        console.page.set(page).unwrap();
+        let shown = if page == Page::Bridge {
+            &mut bridge.host
+        } else {
+            &mut host
+        };
+        // Another size each time, so that the texture is replaced.
+        let width = 1280 + 64 * page as u32;
+        shown.sync_viewport(width, 800, 1.0).unwrap();
+        time += Duration::from_secs(1);
+        shown.tick_at(time).unwrap();
+        let frame = shown.latest_frame().unwrap().clone();
+
+        let (mut on_cpu, mut on_gpu) = (PertUiTexture::default(), PertUiTexture::default());
+        let mut images = Assets::<Image>::default();
+        PertUiCpuPresenter::new()
+            .sync_frame(&frame, &mut on_cpu, &mut images)
+            .unwrap();
+        let expected = images.get(on_cpu.image().unwrap()).unwrap();
+        let expected = expected.data.clone().unwrap();
+        assert!(send(&mut app, &frame, &mut on_gpu));
+        assert!(!send(&mut app, &frame, &mut on_gpu));
+        let drawn = pixels(&mut app, on_gpu.image().unwrap().clone());
+        assert_eq!(drawn.len(), expected.len(), "{page:?}");
+        let off = drawn
+            .iter()
+            .zip(&expected)
+            .filter(|(a, b)| a.abs_diff(**b) > 24)
+            .count();
+        let mean = drawn
+            .iter()
+            .zip(&expected)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / drawn.len() as f64;
+        println!("{page:?}: {off} of {} off, mean {mean:.4}", drawn.len());
+        assert!(expected.iter().any(|value| *value > 100), "{page:?}");
+        assert!(
+            off < drawn.len() / 200 && mean < 0.5,
+            "{page:?}: {off}, {mean}"
+        );
+    }
+    let diagnostics = app.world().resource::<PertUiDiagnostics>();
+    assert_eq!(diagnostics.last_error(), None);
 }

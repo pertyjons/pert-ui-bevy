@@ -6,7 +6,7 @@ use crate::{
 #[cfg(feature = "winit")]
 use bevy_app::Startup;
 use bevy_app::{App, AppExit, Last, OnAppExitSystems, Plugin, PostUpdate, PreUpdate};
-#[cfg(feature = "cpu")]
+#[cfg(any(feature = "cpu", feature = "gpu"))]
 use bevy_asset::{AssetEventSystems, Assets};
 #[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
 use bevy_ecs::system::NonSend;
@@ -19,7 +19,7 @@ use bevy_ecs::{
     schedule::{IntoScheduleConfigs, SystemSet},
     system::{Commands, Local, NonSendMut, Query, Res, ResMut},
 };
-#[cfg(feature = "cpu")]
+#[cfg(any(feature = "cpu", feature = "gpu"))]
 use bevy_image::Image;
 use bevy_window::{CursorIcon as BevyCursorIcon, PrimaryWindow, Window, WindowOccluded};
 use pert_ui::host::HostIntegration;
@@ -44,7 +44,7 @@ pub enum PertUiSystems {
     SyncViewport,
     /// Flushes `pert-ui`, paints damaged scenes, and updates [`PertUiLatestFrame`] (`PostUpdate`).
     Flush,
-    /// Uploads damaged scenes to [`PertUiTexture`] (`PostUpdate`).
+    /// Draws damaged scenes into [`PertUiTexture`] (`PostUpdate`).
     Render,
     /// Synchronizes the resolved cursor icon back to the Bevy window (`PostUpdate`).
     SyncWindowState,
@@ -83,6 +83,11 @@ impl PertUiDiagnostics {
     fn record(&mut self, error: impl std::fmt::Display) {
         let message = error.to_string();
         bevy_log::error!("pert-ui-bevy: {message}");
+        self.count(message);
+    }
+
+    /// Records an error that has been logged already.
+    pub(crate) fn count(&mut self, message: String) {
         self.last_error = Some(message);
         self.error_count = self.error_count.saturating_add(1);
     }
@@ -91,8 +96,16 @@ impl PertUiDiagnostics {
 #[derive(Clone, Copy, Debug, Resource)]
 struct PluginRuntimeOptions {
     sync_cursor_icon: bool,
-    #[cfg(feature = "cpu")]
-    enable_cpu_texture: bool,
+    #[cfg(all(
+        feature = "gpu",
+        any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos",
+            target_arch = "wasm32"
+        )
+    ))]
+    renderer: crate::UiRenderer,
     #[cfg(feature = "present")]
     present_to_window: bool,
 }
@@ -152,7 +165,7 @@ impl Plugin for PertUiPlugin {
             font_source,
             background,
             sync_cursor_icon,
-            enable_cpu_texture,
+            renderer,
             present_to_window,
         } = self
             .config
@@ -174,8 +187,8 @@ impl Plugin for PertUiPlugin {
             diagnostics.record(err);
         }
 
-        #[cfg(not(feature = "cpu"))]
-        let _ = enable_cpu_texture;
+        #[cfg(not(any(feature = "cpu", feature = "gpu")))]
+        let _ = renderer;
         #[cfg(not(feature = "present"))]
         let _ = present_to_window;
 
@@ -186,8 +199,16 @@ impl Plugin for PertUiPlugin {
             .insert_resource(diagnostics)
             .insert_resource(PluginRuntimeOptions {
                 sync_cursor_icon,
-                #[cfg(feature = "cpu")]
-                enable_cpu_texture,
+                #[cfg(all(
+                    feature = "gpu",
+                    any(
+                        target_os = "linux",
+                        target_os = "windows",
+                        target_os = "macos",
+                        target_arch = "wasm32"
+                    )
+                ))]
+                renderer,
                 #[cfg(feature = "present")]
                 present_to_window,
             })
@@ -196,7 +217,7 @@ impl Plugin for PertUiPlugin {
             .add_message::<WindowOccluded>();
 
         #[cfg(feature = "cpu")]
-        if enable_cpu_texture {
+        if renderer != crate::UiRenderer::Disabled {
             app.insert_non_send(PertUiCpuPresenter::new());
         }
 
@@ -244,47 +265,96 @@ impl Plugin for PertUiPlugin {
         // The app does not update again after an exit written in `Last`.
         .add_systems(Last, shutdown_on_app_exit.in_set(OnAppExitSystems));
 
-        #[cfg(feature = "cpu")]
-        if enable_cpu_texture {
+        #[cfg(any(feature = "cpu", feature = "gpu"))]
+        if renderer != crate::UiRenderer::Disabled {
             // Write the image before Bevy publishes asset changes, or the new
             // texture reaches the renderer one update late.
-            app.configure_sets(PostUpdate, PertUiSystems::Render.before(AssetEventSystems))
-                .add_systems(PostUpdate, render_cpu_texture.in_set(PertUiSystems::Render));
+            app.configure_sets(PostUpdate, PertUiSystems::Render.before(AssetEventSystems));
+            #[cfg(feature = "gpu")]
+            app.add_systems(PostUpdate, draw_with_gpu.in_set(PertUiSystems::Render));
+            #[cfg(feature = "cpu")]
+            app.add_systems(PostUpdate, draw_with_cpu.in_set(PertUiSystems::Render));
+        }
+        #[cfg(all(
+            feature = "gpu",
+            any(
+                target_os = "linux",
+                target_os = "windows",
+                target_os = "macos",
+                target_arch = "wasm32"
+            )
+        ))]
+        if renderer == crate::UiRenderer::Automatic {
+            app.init_resource::<GpuChoice>()
+                .add_systems(bevy_app::PreStartup, choose_gpu);
+            #[cfg(target_arch = "wasm32")]
+            app.add_systems(PreUpdate, choose_gpu);
         }
     }
 
     // The render sub-app may be added after this plugin, so extend it here.
-    #[cfg(feature = "present")]
+    #[cfg(any(
+        feature = "present",
+        all(
+            feature = "gpu",
+            any(
+                target_os = "linux",
+                target_os = "windows",
+                target_os = "macos",
+                target_arch = "wasm32"
+            )
+        )
+    ))]
     fn finish(&self, app: &mut App) {
-        if !app
-            .world()
-            .resource::<PluginRuntimeOptions>()
-            .present_to_window
+        #[cfg(all(
+            feature = "gpu",
+            any(
+                target_os = "linux",
+                target_os = "windows",
+                target_os = "macos",
+                target_arch = "wasm32"
+            )
+        ))]
+        if app.world().resource::<PluginRuntimeOptions>().renderer == crate::UiRenderer::Automatic
+            && let Some(render_app) = app.get_sub_app_mut(bevy_render::RenderApp)
         {
-            return;
+            crate::gpu::scenes::add_scene_drawing(render_app);
         }
-        if app.get_sub_app(bevy_render::RenderApp).is_none() {
-            return;
-        }
-        if !app.is_plugin_added::<bevy_core_pipeline::blit::BlitPlugin>() {
-            app.world_mut()
-                .resource_mut::<PertUiDiagnostics>()
-                .record("drawing over the window requires CorePipelinePlugin");
-            return;
-        }
-        #[cfg(feature = "winit")]
-        let proxy = app
-            .world()
-            .get_resource::<bevy_winit::EventLoopProxyWrapper>()
-            .map(|proxy| (**proxy).clone());
-        let Some(render_app) = app.get_sub_app_mut(bevy_render::RenderApp) else {
-            return;
-        };
-        crate::present::add_composite_pass(render_app);
-        #[cfg(feature = "winit")]
-        if let Some(proxy) = proxy {
-            crate::present::set_render_wake(render_app, proxy);
-        }
+        #[cfg(feature = "present")]
+        add_window_presentation(app);
+    }
+}
+
+#[cfg(feature = "present")]
+fn add_window_presentation(app: &mut App) {
+    if !app
+        .world()
+        .resource::<PluginRuntimeOptions>()
+        .present_to_window
+    {
+        return;
+    }
+    if app.get_sub_app(bevy_render::RenderApp).is_none() {
+        return;
+    }
+    if !app.is_plugin_added::<bevy_core_pipeline::blit::BlitPlugin>() {
+        app.world_mut()
+            .resource_mut::<PertUiDiagnostics>()
+            .record("drawing over the window requires CorePipelinePlugin");
+        return;
+    }
+    #[cfg(feature = "winit")]
+    let proxy = app
+        .world()
+        .get_resource::<bevy_winit::EventLoopProxyWrapper>()
+        .map(|proxy| (**proxy).clone());
+    let Some(render_app) = app.get_sub_app_mut(bevy_render::RenderApp) else {
+        return;
+    };
+    crate::present::add_composite_pass(render_app);
+    #[cfg(feature = "winit")]
+    if let Some(proxy) = proxy {
+        crate::present::set_render_wake(render_app, proxy);
     }
 }
 
@@ -453,22 +523,91 @@ fn flush_and_paint(
     });
 }
 
-#[cfg(feature = "cpu")]
-fn render_cpu_texture(
-    options: Res<PluginRuntimeOptions>,
+#[cfg(all(
+    feature = "gpu",
+    any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_arch = "wasm32"
+    )
+))]
+#[derive(Default, Resource)]
+enum GpuChoice {
+    #[default]
+    Unstarted,
+    Building(crate::gpu::scenes::Building),
+    Made,
+}
+
+/// Draws with the GPU from now on, if the render device can.
+#[cfg(all(
+    feature = "gpu",
+    any(
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos",
+        target_arch = "wasm32"
+    )
+))]
+fn choose_gpu(
+    device: Option<Res<bevy_render::renderer::RenderDevice>>,
+    mut choice: ResMut<GpuChoice>,
+    mut diagnostics: ResMut<PertUiDiagnostics>,
+    mut commands: Commands,
+) {
+    if matches!(*choice, GpuChoice::Unstarted) {
+        let Some(device) = device else {
+            return;
+        };
+        *choice = GpuChoice::Building(crate::gpu::scenes::Building::start(&device));
+    }
+    let GpuChoice::Building(building) = &*choice else {
+        return;
+    };
+    match building.take() {
+        None => return,
+        Some(Ok(shared)) => {
+            bevy_log::info!("pert-ui-bevy: the GPU draws the UI");
+            commands.insert_resource(crate::PertUiGpuPresenter::new(shared));
+        }
+        Some(Err(err)) if cfg!(target_arch = "wasm32") => diagnostics.record(format_args!(
+            "drawing the UI with the GPU requires WebGPU; WebGL 2 is not supported: {err}"
+        )),
+        Some(Err(err)) => bevy_log::warn!("pert-ui-bevy: the GPU cannot draw the UI: {err}"),
+    }
+    *choice = GpuChoice::Made;
+}
+
+#[cfg(feature = "gpu")]
+fn draw_with_gpu(
     latest: Res<PertUiLatestFrame>,
     mut texture: ResMut<PertUiTexture>,
-    mut presenter: NonSendMut<PertUiCpuPresenter>,
+    gpu: Option<ResMut<crate::PertUiGpuPresenter>>,
+    images: Option<ResMut<Assets<Image>>>,
+) {
+    if let (Some(frame), Some(mut gpu), Some(mut images)) = (latest.frame.as_ref(), gpu, images) {
+        gpu.sync_frame(frame, &mut texture, &mut images);
+    }
+}
+
+/// Draws unless the GPU does.
+#[cfg(feature = "cpu")]
+fn draw_with_cpu(
+    latest: Res<PertUiLatestFrame>,
+    mut texture: ResMut<PertUiTexture>,
+    #[cfg(feature = "gpu")] gpu: Option<Res<crate::PertUiGpuPresenter>>,
+    mut cpu: NonSendMut<PertUiCpuPresenter>,
     mut diagnostics: ResMut<PertUiDiagnostics>,
     images: Option<ResMut<Assets<Image>>>,
 ) {
-    if !options.enable_cpu_texture {
+    #[cfg(feature = "gpu")]
+    if gpu.is_some() {
         return;
     }
-    let (Some(frame), Some(mut images)) = (latest.frame.as_ref(), images) else {
-        return;
-    };
-    if let Err(err) = presenter.sync_frame(frame, &mut texture, &mut images) {
+    if let (Some(frame), Some(mut images)) = (latest.frame.as_ref(), images)
+        && let Err(err) = cpu.sync_frame(frame, &mut texture, &mut images)
+    {
         diagnostics.record(err);
     }
 }

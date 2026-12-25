@@ -38,9 +38,8 @@ versions). No Bevy types leak into `pert-ui`.
  ┌────────────────▼──────────────────────────────────────┐
  │ RenderApp                                             │
  │                                                       │
- │  Phase 1: pert-ui-cpu -> cached Rgba8UnormSrgb Image  │
- │  Phase 3: pert-ui-wgpu SceneRenderer ->               │
- │           cached Rgba8UnormSrgb texture (or direct)   │
+ │  pert-ui-wgpu SceneRenderer -> cached Rgba8UnormSrgb  │
+ │  texture (fallback: pert-ui-cpu in the MainWorld)     │
  │                │                                      │
  │                ▼                                      │
  │  Premultiplied alpha composite after tonemapping      │
@@ -79,7 +78,7 @@ schedule-based rendering in `Core2d`, `Core3d`, and `RenderGraph`):
    - Standalone apps without a game camera should still spawn a minimal
      `Camera2d` so Bevy's `handle_uncovered_swap_chains` and
      `ViewTarget::needs_present()` run normally.
-3. **`wgpu` version gap & submission model (Phase 2 blocker):**
+3. **`wgpu` version gap & submission model (solved in `pert-ui` `ef856002`):**
    - Bevy `0.20.1` uses `wgpu 30`, while `pert-ui-wgpu` currently uses
      `wgpu 31.0.1`. `pert-ui-wgpu` also currently owns `Instance`/`Surface`/
      `Adapter`/`Device`/`Queue` and stores `Rc`/`RefCell` state.
@@ -132,6 +131,10 @@ schedule-based rendering in `Core2d`, `Core3d`, and `RenderGraph`):
 ---
 
 ## Upfront decisions before Phase 2
+
+Both are settled in `pert-ui` commit `ef856002`: `pert-ui-wgpu` builds against
+`wgpu` 30 and 31, and the runtime offers `pointer_hits_ui`, `dispatch_pointer` and
+a pass-through marker. This crate uses the first but not yet the second.
 
 1. **`wgpu` compatibility policy:**
    - Preferred: test compiling `pert-ui-wgpu`'s extracted `SceneRenderer`
@@ -204,7 +207,8 @@ Goal: prove the entire host integration in real desktop windows before touching
 
 ### Phase 2 — Reusable GPU core in `pert-ui` (`pert-ui-wgpu` + `pert-ui-runtime`)
 
-Work performed in the sibling `pert-ui` repository (zero Bevy dependencies):
+Done in the sibling `pert-ui` repository, commit `ef856002` (zero Bevy
+dependencies):
 
 1. Extract a surface-free, `Send + Sync` `SceneRenderer` in `pert-ui-wgpu`
    accepting caller-owned `device`, `queue`, `CommandEncoder`, target
@@ -218,6 +222,24 @@ Work performed in the sibling `pert-ui` repository (zero Bevy dependencies):
    host-level transparent root clear policy) in `pert-ui-runtime`.
 
 ### Phase 3 — Production GPU rendering in `pert-ui-bevy`
+
+Done: 1 and 3, and of 4 the resize and CPU/GPU parity (tests that need a GPU).
+`PertUiGpuPresenter` serves any number of hosts, such as Farseed's deck. Verified
+on Linux with an Intel UHD 770, natively and in Chrome 159 with WebGPU. WebGL 2 is
+deliberately not supported, since it lacks the storage buffers that
+`pert-ui-wgpu` needs. In a browser the pipelines are built asynchronously.
+
+Median time for a changed scene of Farseed in a release build, on that GPU and an
+i9-12900. The CPU column blocks the main thread. The GPU columns are the added
+time of an app update, and that including the wait for the GPU to finish.
+
+| Texture | CPU | GPU, update | GPU, finished |
+|---|---|---|---|
+| Window, 1280 × 800 | 19 ms | 0.2–0.4 ms | 2–3 ms |
+| Window, 1920 × 1080 | 22–24 ms | 0.4–0.5 ms | 3 ms |
+| Window, 3840 × 2160 | 81–89 ms | 0.5–0.8 ms | 8 ms |
+| Deck, 1180 × 300 | 15 ms | 0.7–0.9 ms | 3 ms |
+| Deck, 2360 × 600 | 56 ms | 0.5–0.7 ms | 5 ms |
 
 1. Replace Phase 1 CPU rasterization with `SceneRenderer` drawing damaged
    scenes into the persistent `Rgba8UnormSrgb` UI texture inside `RenderApp`,
@@ -266,8 +288,8 @@ trading games, but on no names, texts or designs from one.
       its own, which rolls away in a movable, resizable window with versions and
       links. A second camera draws it in the window's opening.
 - [ ] Flight view: elliptical scanner, compass, live gauges, labels that follow
-      moons, and a hyperspace transition. It repaints nearly every frame, so its
-      cost is to be measured once Phase 3 renders on the GPU.
+      moons, and a hyperspace transition. It repaints nearly every frame, which the
+      GPU now has time for.
 - [x] Bridge: an interactive UI on a curved, half transparent deck in the 3D
       scene, with gauges at its ends. A second
       `PertUiHost` is painted into a texture. A component of the first host
@@ -277,7 +299,7 @@ trading games, but on no names, texts or designs from one.
 ### Browser demos
 
 Done: the library builds for `wasm32-unknown-unknown`, and `apps/web-demos` runs
-the examples in a browser through WebGL 2 with a continuous event loop.
+the examples in a browser through WebGPU with a continuous event loop.
 
 Not done: waking a reactive app for deadlines (`setTimeout`), the browser
 clipboard, `Cmd` shortcuts on macOS, touch and IME. `pert-ui-web` in the sibling

@@ -1,8 +1,10 @@
-//! Scene snapshot (`Send + Sync`) and Phase 1 CPU-to-Bevy-`Image` presenter.
+//! Scene snapshot (`Send + Sync`), its texture and the CPU presenter.
 
+#[cfg(any(feature = "cpu", feature = "gpu"))]
+use bevy_asset::Assets;
 use bevy_asset::Handle;
 #[cfg(feature = "cpu")]
-use bevy_asset::{Assets, RenderAssetUsages};
+use bevy_asset::RenderAssetUsages;
 use bevy_ecs::resource::Resource;
 use bevy_image::Image;
 #[cfg(feature = "cpu")]
@@ -38,8 +40,7 @@ impl std::fmt::Display for FrameRevision {
 /// Immutable, `Send + Sync` scene snapshot extracted from [`crate::PertUiHost`].
 ///
 /// The `revision` counter increments only when `pert-ui` actually paints a new
-/// scene, allowing render backends (both Phase 1 CPU and Phase 3 GPU) to skip
-/// work completely for unchanged HUD frames.
+/// scene, so both presenters skip unchanged frames completely.
 #[derive(Clone, Debug)]
 pub struct PertUiFrame {
     revision: FrameRevision,
@@ -95,8 +96,7 @@ impl PertUiLatestFrame {
     }
 }
 
-/// Bevy [`Image`] handle holding the rasterized premultiplied sRGB UI texture
-/// produced in Phase 1 (and shared with the Phase 3 GPU cached-texture path).
+/// Bevy [`Image`] handle of the texture a UI is drawn in, by the GPU or the CPU.
 ///
 /// Texture format is [`TextureFormat::Rgba8UnormSrgb`]. Pixels hold
 /// sRGB-encoded **premultiplied** linear RGB with linear alpha, so any final
@@ -114,7 +114,7 @@ impl PertUiTexture {
         self.image.as_ref()
     }
 
-    /// Revision last uploaded to [`Self::image`], or
+    /// Revision last drawn in, or sent to, [`Self::image`], or
     /// [`FrameRevision::default`] before the first upload.
     #[must_use]
     pub const fn uploaded_revision(&self) -> FrameRevision {
@@ -122,7 +122,37 @@ impl PertUiTexture {
     }
 }
 
-/// Main-thread (`NonSend`) Phase 1 software rasterizer uploading damaged
+#[cfg(any(feature = "cpu", feature = "gpu"))]
+impl PertUiTexture {
+    /// Whether the texture already shows `frame` or something newer.
+    pub(crate) fn is_current(&self, frame: &PertUiFrame) -> bool {
+        self.image.is_some() && frame.revision() <= self.uploaded_revision
+    }
+
+    pub(crate) fn set_uploaded(&mut self, frame: &PertUiFrame) {
+        self.uploaded_revision = frame.revision();
+    }
+
+    /// Puts `image` behind the present handle, or behind a new one.
+    pub(crate) fn replace_image(
+        &mut self,
+        image: Image,
+        images: &mut Assets<Image>,
+    ) -> bevy_asset::AssetId<Image> {
+        if let Some(handle) = &self.image
+            && let Some(mut existing) = images.get_mut(handle)
+        {
+            *existing = image;
+            return handle.id();
+        }
+        let handle = images.add(image);
+        let id = handle.id();
+        self.image = Some(handle);
+        id
+    }
+}
+
+/// Main-thread (`NonSend`) software rasterizer uploading damaged
 /// [`PertUiFrame`] snapshots into [`PertUiTexture`].
 #[cfg(feature = "cpu")]
 pub struct PertUiCpuPresenter {
@@ -171,44 +201,23 @@ impl PertUiCpuPresenter {
         texture: &mut PertUiTexture,
         images: &mut Assets<Image>,
     ) -> Result<bool, crate::PertUiBevyError> {
-        if frame.revision() <= texture.uploaded_revision && texture.image.is_some() {
+        if texture.is_current(frame) {
             return Ok(false);
         }
         let rendered = self.renderer.render(frame.scene())?;
-        let size = Extent3d {
-            width: rendered.width(),
-            height: rendered.height(),
-            depth_or_array_layers: 1,
-        };
-        let mut bytes = Some(rendered.pixels().to_vec());
-        if let Some(handle) = &texture.image
-            && let Some(mut existing) = images.get_mut(handle)
-        {
-            if existing.texture_descriptor.size == size
-                && existing.texture_descriptor.format == TextureFormat::Rgba8UnormSrgb
-            {
-                existing.data = bytes.take();
-            } else if let Some(data) = bytes.take() {
-                *existing = Image::new(
-                    size,
-                    TextureDimension::D2,
-                    data,
-                    TextureFormat::Rgba8UnormSrgb,
-                    RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-                );
-            }
-        }
-        if let Some(data) = bytes {
-            let image = Image::new(
-                size,
-                TextureDimension::D2,
-                data,
-                TextureFormat::Rgba8UnormSrgb,
-                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-            );
-            texture.image = Some(images.add(image));
-        }
-        texture.uploaded_revision = frame.revision();
+        let image = Image::new(
+            Extent3d {
+                width: rendered.width(),
+                height: rendered.height(),
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            rendered.pixels().to_vec(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        texture.replace_image(image, images);
+        texture.set_uploaded(frame);
         Ok(true)
     }
 }
