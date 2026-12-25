@@ -1,0 +1,633 @@
+use super::{
+    about, atlas,
+    console::{Console, Page},
+    galaxy::{Galaxy, Route},
+    instruments::Orbit,
+    market::{Credits, Good, Kind, TradeError, Trader, price},
+    outfit::{Equipment, Mark, Rank},
+    scene::sub_view,
+    survey::{Seed, Survey, system_name},
+    terrain::{Globe, Terrain},
+    theme::{self, Era},
+    trade::heading_key,
+};
+use bevy::{camera::CameraProjection, prelude::*};
+use pert_ui::{
+    ColorRole, FontData, FontSource, OpaqueColor, ThemeMode, Viewport,
+    prelude::Point,
+    testing::{Driver, PointerKind},
+};
+use pert_ui_bevy::PertUiHost;
+use std::collections::HashSet;
+
+fn seed(number: i64) -> Seed {
+    Seed::try_from(number).unwrap()
+}
+
+fn mounted(number: i64) -> (PertUiHost, Console, Survey) {
+    let fonts = FontSource::fixed(
+        FontData::from_static(pert_ui_noto::SANS),
+        FontData::from_static(pert_ui_noto::SANS_MONO),
+    )
+    .unwrap();
+    let mut host = PertUiHost::new(fonts);
+    let survey = Survey::new(seed(number));
+    let console = Console::mount(&mut host, &survey, Era::Survey, Page::Planet).unwrap();
+    let ui = host.runtime_mut();
+    ui.set_viewport(Viewport::new(1280.0, 800.0, 1.0).unwrap())
+        .unwrap();
+    Driver::new(ui).settle().unwrap();
+    (host, console, survey)
+}
+
+#[test]
+fn only_numbers_of_systems_are_seeds() {
+    assert!(Seed::try_from(-1).is_err());
+    assert!(Seed::try_from(i64::from(Seed::MAX) + 1).is_err());
+    assert_eq!(seed(i64::from(Seed::MAX)).next(), seed(0));
+    assert_eq!(seed(0).previous(), seed(i64::from(Seed::MAX)));
+}
+
+#[test]
+fn a_seed_always_gives_the_same_system() {
+    for number in [0, 4711, 999_999] {
+        assert_eq!(Survey::new(seed(number)), Survey::new(seed(number)));
+    }
+    let names: HashSet<_> = (0..200).map(|number| system_name(seed(number))).collect();
+    assert!(names.len() > 180, "only {} names", names.len());
+}
+
+#[test]
+fn jumps_do_not_soon_return() {
+    let mut visited = HashSet::new();
+    let mut at = Seed::HOME;
+    for _ in 0..200 {
+        assert!(visited.insert(at), "returned to {at}");
+        at = at.jump();
+    }
+}
+
+#[test]
+fn a_higher_sea_leaves_less_land() {
+    let survey = Survey::new(Seed::HOME);
+    let globe = Globe::new(8).unwrap();
+    let land = |sea| {
+        let mut settings = survey.settings;
+        settings.sea = sea;
+        Terrain::new(&survey, settings).land_share(&globe)
+    };
+    assert!(land(0.2) > land(0.5));
+    assert!(land(0.5) > land(0.8));
+}
+
+#[test]
+fn the_picture_is_centered_in_the_view() {
+    let window = UVec2::new(1280, 800);
+    let [x, y, width, height] = [280.0, 64.0, 776.0, 600.0];
+    let mut camera = PerspectiveProjection::default();
+    camera.update(width, height);
+    let clip = camera.get_clip_from_view_for_sub(&sub_view([x, y, width, height], window).unwrap());
+    let ahead = clip.project_point3(Vec3::NEG_Z * 5.0);
+    let pixel = Vec2::new(
+        (ahead.x + 1.0) / 2.0 * window.x as f32,
+        (1.0 - ahead.y) / 2.0 * window.y as f32,
+    );
+    let center = Vec2::new(x + width / 2.0, y + height / 2.0);
+    assert!(pixel.distance(center) < 0.5, "{pixel} is not {center}");
+    assert!(sub_view([0.0; 4], window).is_none());
+}
+
+#[test]
+fn dragging_the_view_orbits_and_scrolling_zooms() {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    let ui = host.runtime_mut();
+    let center = ui.bounds(&console.view).unwrap().unwrap().center();
+    let mut driver = Driver::new(ui);
+    driver
+        .drag(center, center.offset(80.0, 30.0).unwrap())
+        .unwrap();
+    let orbit = console.orbit.get().unwrap();
+    assert_ne!(orbit.yaw, Orbit::default().yaw);
+    assert!(orbit.pitch > Orbit::default().pitch);
+    for _ in 0..100 {
+        let scroll = PointerKind::Scroll(Point::new(0.0, -200.0).unwrap());
+        driver.pointer(center, scroll).unwrap();
+    }
+    assert_eq!(console.orbit.get().unwrap().distance, Orbit::NEAREST);
+}
+
+#[test]
+fn buttons_travel_between_systems() {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    let ui = host.runtime_mut();
+    let root = console.root.clone();
+    let press = |ui: &mut _, key| {
+        let ui: &mut pert_ui::Runtime = ui;
+        let button = ui.find_descendant(&root, key).unwrap().unwrap();
+        Driver::new(ui).click(&button).unwrap();
+    };
+    press(ui, "next");
+    assert_eq!(console.seed.get().unwrap(), i64::from(Seed::HOME.next()));
+    press(ui, "previous");
+    press(ui, "jump");
+    assert_eq!(console.seed.get().unwrap(), i64::from(Seed::HOME.jump()));
+}
+
+#[test]
+fn restoring_undoes_what_the_dials_changed() {
+    let (mut host, console, survey) = mounted(i64::from(Seed::HOME));
+    let surveyed = console.settings().unwrap();
+    assert!((surveyed.sea - survey.settings.sea).abs() <= 0.005);
+
+    let ui = host.runtime_mut();
+    let root = console.root.clone();
+    let sea = ui.find_descendant(&root, "Sea level").unwrap().unwrap();
+    let knob = ui.find_descendant(&sea, "knob").unwrap().unwrap();
+    ui.focus(&knob).unwrap();
+    let mut driver = Driver::new(ui);
+    driver.key(pert_ui::KeyCode::End).unwrap();
+    assert_eq!(console.settings().unwrap().sea, 1.0);
+
+    let restore = driver
+        .runtime()
+        .find_descendant(&root, "restore")
+        .unwrap()
+        .unwrap();
+    driver.click(&restore).unwrap();
+    assert_eq!(console.settings().unwrap(), surveyed);
+}
+
+/// The scene can put anything from black to white behind the glass.
+#[test]
+fn text_on_panels_is_readable_over_any_scene() {
+    for era in [Era::Survey, Era::Retro] {
+        let palette = theme::theme(era).unwrap().palette(ThemeMode::Dark);
+        for scene in [0, 255] {
+            let scene = pert_ui::Color::from_srgb8(scene, scene, scene, 255);
+            let panel = palette
+                .color(ColorRole::Surface)
+                .over(OpaqueColor::try_from(scene).unwrap());
+            for role in [
+                ColorRole::OnSurface,
+                ColorRole::Muted,
+                ColorRole::Primary,
+                ColorRole::Secondary,
+            ] {
+                let text = OpaqueColor::try_from(palette.color(role)).unwrap();
+                let contrast = text.contrast_ratio(panel);
+                assert!(contrast >= 4.5, "{era:?} {role:?}: {contrast}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_jump_of_a_route_is_within_reach() {
+    let galaxy = Galaxy::new();
+    let reach = 600.0 / super::galaxy::RADIUS_LY;
+    let mut found = 0;
+    let mut from = Seed::HOME;
+    for _ in 0..12 {
+        let to = from.jump();
+        if let Route::Jumps(stops) = galaxy.route(from, to, reach) {
+            found += 1;
+            assert_eq!((stops.first(), stops.last()), (Some(&from), Some(&to)));
+            for leg in stops.windows(2) {
+                let jump = galaxy.place(leg[0]).distance(galaxy.place(leg[1]));
+                assert!(jump <= reach, "{} to {} is {jump}", leg[0], leg[1]);
+            }
+        }
+        from = to;
+    }
+    assert!(found >= 9, "only {found} of 12 routes were found");
+    let near = galaxy.nearest(galaxy.place(from), 60);
+    assert_eq!((near.len(), near[0].0), (60, from));
+    assert_eq!(galaxy.route(from, from, reach), Route::Nowhere);
+    assert_eq!(galaxy.route(from, from.jump(), 0.0), Route::OutOfReach);
+}
+
+#[test]
+fn a_search_finds_the_nearest_systems_by_name() {
+    let galaxy = Galaxy::new();
+    let name = system_name(Seed::HOME);
+    let found = atlas::search(
+        &galaxy,
+        Some(Seed::HOME),
+        &format!(" {} ", name.to_uppercase()),
+    );
+    assert_eq!(found.first(), Some(&Seed::HOME));
+    assert!(
+        found
+            .iter()
+            .all(|seed| system_name(*seed).starts_with(&name))
+    );
+    let far: Vec<_> = found
+        .iter()
+        .map(|seed| galaxy.place(*seed).distance(galaxy.place(Seed::HOME)))
+        .collect();
+    assert!(far.is_sorted());
+    assert_eq!(atlas::search(&galaxy, None, "1234"), [seed(1234)]);
+    assert!(atlas::search(&galaxy, None, "1000000").is_empty());
+    assert!(atlas::search(&galaxy, None, "qq").is_empty());
+}
+
+#[test]
+fn a_system_chosen_on_the_map_can_be_travelled_to() {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    let ui = host.runtime_mut();
+    console.page.set(Page::Galaxy).unwrap();
+    let find = |driver: &Driver<'_>, key: &str| {
+        let ui = driver.runtime();
+        ui.find_descendant(&console.root, key).unwrap().unwrap()
+    };
+    let mut driver = Driver::new(ui);
+    driver.settle().unwrap();
+
+    // A neighbor, found by its number, is one or a few jumps away.
+    let target = Seed::HOME.next();
+    let query = find(&driver, "query");
+    driver
+        .replace_text(&query, &i64::from(target).to_string())
+        .unwrap();
+    driver.advance(std::time::Duration::from_secs(1)).unwrap();
+    let result = find(&driver, &target.to_string());
+    driver.click(&result).unwrap();
+    assert_eq!(console.atlas.chosen.get().unwrap(), Some(target));
+    let route = console.atlas.route.get().unwrap();
+    let first = route.first_stop().unwrap();
+
+    let jump = find(&driver, "jump-once");
+    driver.click(&jump).unwrap();
+    assert_eq!(console.seed.get().unwrap(), i64::from(first));
+    if first != target {
+        let travel = find(&driver, "travel");
+        driver.click(&travel).unwrap();
+        assert_eq!(console.seed.get().unwrap(), i64::from(target));
+        assert_eq!(console.page.get().unwrap(), Page::Planet);
+    }
+}
+
+#[test]
+fn clouds_cover_the_share_of_the_sky_the_dial_says() {
+    let globe = Globe::new(12).unwrap();
+    for number in [8795, 1234, 500] {
+        let survey = Survey::new(seed(number));
+        for cover in [0.0, 0.1, 0.3, 0.6, 1.0] {
+            let mut settings = survey.settings;
+            settings.clouds = cover;
+            let sky = Terrain::new(&survey, settings).cloud_opacities(&globe);
+            let clouded = sky.iter().filter(|opacity| **opacity > 0.0).count();
+            let share = clouded as f32 / sky.len() as f32;
+            assert!((share - cover).abs() < 0.01, "{share} instead of {cover}");
+        }
+    }
+}
+
+#[test]
+fn a_system_sells_what_it_makes_for_less() {
+    // The same in every system with an economy, whatever day it is.
+    let mut dearer = 0;
+    let mut day = Trader::new(Seed::HOME);
+    for number in 0..200 {
+        let survey = Survey::new(seed(number));
+        let ice = price(survey.seed, survey.economy, Good::WaterIce, day.day());
+        assert!(ice.get() > 0);
+        assert_eq!(
+            ice,
+            price(survey.seed, survey.economy, Good::WaterIce, day.day())
+        );
+        let miner = survey.economy.label() == "Ice mining";
+        if miner {
+            assert!(ice.get() <= 12, "{} asks {ice}", survey.name);
+        } else {
+            dearer += u32::from(ice.get() > 12);
+        }
+        day.wait();
+    }
+    assert!(dearer > 100, "only {dearer}");
+}
+
+#[test]
+fn a_refused_trade_changes_nothing() {
+    let system = Survey::new(Seed::HOME);
+    let mut trader = Trader::new(Seed::HOME);
+    let at = |good| {
+        price(
+            system.seed,
+            system.economy,
+            good,
+            Trader::new(Seed::HOME).day(),
+        )
+    };
+    let relics = at(Good::Relics);
+    let ice = at(Good::WaterIce);
+    let before = trader.clone();
+    assert_eq!(
+        trader.buy(Good::WaterIce, trader.capacity() + 1, ice),
+        Err(TradeError::NoRoom)
+    );
+    assert_eq!(
+        trader.buy(Good::Relics, trader.capacity(), relics),
+        Err(TradeError::TooExpensive)
+    );
+    assert_eq!(trader.sell(Good::Grain, 1, ice), Err(TradeError::NotAboard));
+    assert_eq!(trader, before);
+
+    trader.buy(Good::WaterIce, 10, ice).unwrap();
+    let cost = trader.lot(Good::WaterIce).cost;
+    trader.sell(Good::WaterIce, 4, ice).unwrap();
+    assert_eq!(trader.tonnes(), 6);
+    assert!(trader.lot(Good::WaterIce).cost < cost);
+    trader.sell(Good::WaterIce, 6, ice).unwrap();
+    assert_eq!(trader.tonnes(), 0);
+    assert!(trader.credits() < before.credits(), "trading is not free");
+}
+
+#[test]
+fn goods_are_bought_and_sold_on_the_market_page() {
+    let (mut host, console, survey) = mounted(i64::from(Seed::HOME));
+    let ui = host.runtime_mut();
+    console.page.set(Page::Market).unwrap();
+    let find = |driver: &Driver<'_>, key: &str| {
+        let ui = driver.runtime();
+        ui.find_descendant(&console.root, key).unwrap().unwrap()
+    };
+    let mut driver = Driver::new(ui);
+    driver.settle().unwrap();
+    let grain = find(&driver, Good::Grain.label());
+    driver.click(&grain).unwrap();
+    assert_eq!(
+        console.market.selection.active().get().unwrap().as_deref(),
+        Some(Good::Grain.label())
+    );
+    let before = console.trader.get().unwrap();
+    let asked = price(survey.seed, survey.economy, Good::Grain, before.day());
+    let buy = find(&driver, "buy");
+    driver.click(&buy).unwrap();
+    let after = console.trader.get().unwrap();
+    assert_eq!(after.lot(Good::Grain).tonnes, 5);
+    assert_eq!(
+        after.credits().get(),
+        before.credits().get() - asked.times(5).get()
+    );
+    let sell = find(&driver, "sell");
+    driver.click(&sell).unwrap();
+    assert_eq!(console.trader.get().unwrap().tonnes(), 0);
+    let wait = find(&driver, "wait");
+    driver.click(&wait).unwrap();
+    assert!(console.trader.get().unwrap().day() > before.day());
+}
+
+#[test]
+fn new_systems_and_profit_lead_to_a_rank() {
+    let mut trader = Trader::new(Seed::HOME);
+    trader.arrive(Seed::HOME);
+    assert_eq!(trader.points(), 0, "home is not a discovery");
+    let mut at = Seed::HOME;
+    while trader.rank() == Rank::Lost {
+        at = at.next();
+        trader.arrive(at);
+        let points = trader.points();
+        trader.arrive(at);
+        assert_eq!(trader.points(), points, "a system counts once");
+    }
+    assert_eq!(trader.rank(), Rank::Drifter);
+
+    let before = trader.points();
+    let (low, high) = (Credits::new(10), Credits::new(100));
+    trader.buy(Good::Ore, 40, low).unwrap();
+    trader.sell(Good::Ore, 40, high).unwrap();
+    assert_eq!(trader.profit().get(), 40 * 95 - 40 * 10);
+    assert!(trader.points() > before);
+    trader.buy(Good::Ore, 10, high).unwrap();
+    let points = trader.points();
+    trader.sell(Good::Ore, 10, low).unwrap();
+    assert_eq!(trader.points(), points, "a loss costs no points");
+}
+
+#[test]
+fn better_equipment_takes_money_and_rank() {
+    let mut trader = Trader::new(Seed::HOME);
+    trader.fit(Equipment::Racks).unwrap();
+    assert_eq!(trader.mark(Equipment::Racks), Mark::Two);
+    assert_eq!(trader.capacity(), 60);
+    let before = trader.clone();
+    assert_eq!(
+        trader.fit(Equipment::Racks),
+        Err(TradeError::RankTooLow(Rank::Drifter))
+    );
+    assert_eq!(trader.fit(Equipment::Drive), Err(TradeError::TooExpensive));
+    assert_eq!(trader, before);
+    for equipment in Equipment::ALL {
+        let mut mark = Mark::One;
+        while let Some(next) = mark.next() {
+            assert!(equipment.strength(next) > equipment.strength(mark));
+            assert!(equipment.cost(next) > equipment.cost(mark));
+            mark = next;
+        }
+    }
+}
+
+#[test]
+fn equipment_is_fitted_on_the_ship_page() {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    let ui = host.runtime_mut();
+    console.page.set(Page::Ship).unwrap();
+    let mut driver = Driver::new(ui);
+    driver.settle().unwrap();
+    let card = driver
+        .runtime()
+        .find_descendant(&console.root, Equipment::Racks.label())
+        .unwrap()
+        .unwrap();
+    let fit = driver
+        .runtime()
+        .find_descendant(&card, "fit")
+        .unwrap()
+        .unwrap();
+    driver.click(&fit).unwrap();
+    assert_eq!(console.trader.get().unwrap().capacity(), 60);
+    driver.click(&fit).unwrap();
+    assert_eq!(console.trader.get().unwrap().capacity(), 60, "refused");
+}
+
+#[test]
+fn a_new_rank_is_announced_once() {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    let mut driver = Driver::new(host.runtime_mut());
+    let toasts = |driver: &mut Driver<'_>| {
+        console.announce().unwrap();
+        driver.settle().unwrap();
+        let stack = driver
+            .runtime()
+            .find_descendant(&console.root, "toasts")
+            .unwrap()
+            .unwrap();
+        let items = driver.semantics(&stack).unwrap().items;
+        assert!(items.iter().all(|item| item.bounds.is_some()));
+        items.len()
+    };
+    assert_eq!(toasts(&mut driver), 0);
+    console
+        .trader
+        .update(|trader| {
+            for number in 0..Rank::Drifter.points() {
+                trader.arrive(seed(i64::from(number)));
+            }
+        })
+        .unwrap();
+    assert_eq!(toasts(&mut driver), 1);
+    assert_eq!(toasts(&mut driver), 1);
+}
+
+#[test]
+fn the_text_about_the_demo_fits_its_texture() {
+    let image = super::crawl::picture().unwrap();
+    let size = image.texture_descriptor.size;
+    assert!(size.height > size.width && size.height < 4096, "{size:?}");
+    let row = size.width as usize * 4;
+    let pixels = &image.data.as_ref().unwrap()[..row * size.height as usize];
+    assert!(pixels.contains(&255));
+    // The edges repeat along the plane before and after the text.
+    let clear = |row: &[u8]| row.iter().all(|value| *value == 0);
+    assert!(clear(&pixels[..row]) && clear(&pixels[pixels.len() - row..]));
+}
+
+#[test]
+fn the_about_window_can_be_moved_and_resized() {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    console.page.set(Page::About).unwrap();
+    let mut driver = Driver::new(host.runtime_mut());
+    driver.settle().unwrap();
+    let places = |driver: &Driver<'_>| {
+        let bounds = |id| driver.runtime().bounds(id).unwrap().unwrap();
+        (bounds(&console.about.frame), bounds(&console.about.opening))
+    };
+    let (frame, opening) = places(&driver);
+    let title = Point::new(frame.x() + 300.0, frame.y() + 10.0).unwrap();
+    driver
+        .drag(title, title.offset(30.0, 20.0).unwrap())
+        .unwrap();
+    let (moved, _) = places(&driver);
+    assert_eq!((moved.x(), moved.y()), (frame.x() + 30.0, frame.y() + 20.0));
+
+    let (right, bottom) = (moved.x() + moved.width(), moved.y() + moved.height());
+    let corner = Point::new(right - 4.0, bottom - 4.0).unwrap();
+    driver
+        .drag(corner, corner.offset(-100.0, -50.0).unwrap())
+        .unwrap();
+    let (_, resized) = places(&driver);
+    assert_eq!(resized.width(), opening.width() - 100.0);
+    assert_eq!(resized.height(), opening.height() - 50.0);
+}
+
+#[test]
+fn versions_are_read_from_the_lock_file() {
+    assert_eq!(
+        about::version("pert-ui-bevy"),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert!(about::version("bevy").is_some_and(|version| version.starts_with("0.20.")));
+    assert!(about::version("pert-ui").is_some());
+    assert_eq!(about::version("no-such-package"), None);
+}
+
+#[test]
+fn closing_the_about_window_leads_back() {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    let mut driver = Driver::new(host.runtime_mut());
+    for from in [Page::Market, Page::Galaxy] {
+        console.page.set(from).unwrap();
+        console.remember_page().unwrap();
+        console.page.set(Page::About).unwrap();
+        console.remember_page().unwrap();
+        driver.settle().unwrap();
+        if from == Page::Market {
+            let close = driver
+                .runtime()
+                .find_descendant(&console.about.frame, "close")
+                .unwrap()
+                .unwrap();
+            driver.click(&close).unwrap();
+        } else {
+            driver.key(pert_ui::KeyCode::Escape).unwrap();
+        }
+        assert_eq!(console.page.get().unwrap(), from);
+        // Escape means nothing on the other pages.
+        driver.key(pert_ui::KeyCode::Escape).unwrap();
+        assert_eq!(console.page.get().unwrap(), from);
+    }
+}
+
+#[test]
+fn escape_while_dragging_the_about_window_only_ends_the_drag() {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    console.page.set(Page::About).unwrap();
+    let ui = host.runtime_mut();
+    Driver::new(ui).settle().unwrap();
+    let frame = ui.bounds(&console.about.frame).unwrap().unwrap();
+    let title = Point::new(frame.x() + 300.0, frame.y() + 10.0).unwrap();
+    let mut driver = Driver::new(ui);
+    for (at, kind) in [
+        (title, PointerKind::Move),
+        (title, PointerKind::Press(pert_ui::PointerButton::Primary)),
+        (title.offset(40.0, 40.0).unwrap(), PointerKind::Move),
+    ] {
+        driver.pointer(at, kind).unwrap();
+    }
+    let ui = driver.runtime_mut();
+    let key = pert_ui::CommandKey::Named(pert_ui::KeyCode::Escape);
+    ui.command_key_input(pert_ui::CommandKeyInput {
+        physical: pert_ui::KeyCode::Escape,
+        action: pert_ui::KeyAction::Press,
+        base: Some(key),
+        logical: Some(key),
+        has_text: false,
+        composing: false,
+    })
+    .unwrap();
+    assert_eq!(console.page.get().unwrap(), Page::About);
+}
+
+#[test]
+fn a_heading_folds_its_goods_and_keeps_the_picked_one() {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    console.page.set(Page::Market).unwrap();
+    let mut driver = Driver::new(host.runtime_mut());
+    driver.settle().unwrap();
+    let find = |driver: &Driver<'_>, key: &str| {
+        let ui = driver.runtime();
+        ui.find_descendant(&console.root, key).unwrap()
+    };
+    // The list opens at the top, with the first heading in view.
+    let heading = find(&driver, &heading_key(Kind::Provisions)).unwrap();
+    let first = find(&driver, Good::WaterIce.label()).unwrap();
+    let y = |id| driver.runtime().bounds(id).unwrap().unwrap().y();
+    let table = find(&driver, "table").unwrap();
+    assert!(y(&table) <= y(&heading) && y(&heading) < y(&first));
+    let grain = find(&driver, Good::Grain.label()).unwrap();
+    driver.click(&grain).unwrap();
+    for shown in [false, true] {
+        let heading = find(&driver, &heading_key(Kind::Provisions)).unwrap();
+        driver.click(&heading).unwrap();
+        assert_eq!(find(&driver, Good::Grain.label()).is_some(), shown);
+    }
+    // Still the grain, although the heading is the active row.
+    let buy = find(&driver, "buy").unwrap();
+    driver.click(&buy).unwrap();
+    assert_eq!(console.trader.get().unwrap().lot(Good::Grain).tonnes, 5);
+}
+
+#[test]
+fn every_good_is_cheap_somewhere_and_wanted_elsewhere() {
+    let systems: Vec<_> = (0..400).map(|number| Survey::new(seed(number))).collect();
+    let day = Trader::new(Seed::HOME).day();
+    for good in Good::ALL {
+        let prices = systems
+            .iter()
+            .map(|system| price(system.seed, system.economy, good, day).get());
+        let (low, high) = (prices.clone().min().unwrap(), prices.max().unwrap());
+        // More than twice what local differences alone can give.
+        assert!(high > 2 * low, "{}: {low} to {high}", good.label());
+    }
+}

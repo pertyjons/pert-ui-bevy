@@ -245,6 +245,31 @@ Work performed in the sibling `pert-ui` repository (zero Bevy dependencies):
    typed ECS↔`Signal` synchronization helpers (one-way projections + action
    queues).
 
+### Farseed, the showcase demo
+
+`examples/farseed` shows what `pert-ui` and Bevy do together: every number is a
+star system, generated from it alone. It draws on the feel of 1980s space
+trading games, but on no names, texts or designs from one.
+
+- [x] Planet view: chart, system record, dials that reshape the world, elevation
+      profile, orbit camera driven by `pert-ui` input, own theme, *1984* look and
+      `?seed=` links in the browser.
+- [x] Galaxy view: all million systems on a map to pan and zoom, search by name
+      or number, jump range, and a route that need not be the shortest.
+- [x] Market view: prices that follow economy and day, a sortable table with
+      trends, comparison with the destination from the galaxy view, and a hold.
+      Thirty goods under six headings that fold.
+- [x] Own typefaces: Michroma, Chakra Petch and Share Tech Mono, built in.
+- [x] Ship view: a drawing that follows the equipment, four kinds of equipment
+      in four marks, and a rank from new systems and profit.
+- [x] About page: a text painted once by a second `PertUiHost` into a texture of
+      its own, which rolls away in a movable, resizable window with versions and
+      links. A second camera draws it in the window's opening.
+- [ ] Flight view: elliptical scanner, compass, live gauges, labels that follow
+      moons, and a hyperspace transition. It repaints nearly every frame, so its
+      cost is to be measured once Phase 3 renders on the GPU.
+- [ ] An interactive UI on a screen in the 3D world.
+
 ### Browser demos
 
 Done: the library builds for `wasm32-unknown-unknown`, and `apps/web-demos` runs

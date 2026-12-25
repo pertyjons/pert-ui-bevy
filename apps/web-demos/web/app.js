@@ -1,7 +1,10 @@
 import init, { start } from "./pkg/pert_ui_bevy_web_demos.js";
 
 const status = document.getElementById("status");
-const demo = new URLSearchParams(location.search).get("demo") ?? "standalone";
+const query = new URLSearchParams(location.search);
+const demo = query.get("demo") ?? "farseed";
+// The number of a star system, so that a link can lead to it.
+const seed = /^\d{1,6}$/.test(query.get("seed") ?? "") ? Number(query.get("seed")) : undefined;
 document.querySelector(`nav a[href="?demo=${CSS.escape(demo)}"]`)?.setAttribute("aria-current", "page");
 
 async function font(name) {
@@ -12,7 +15,7 @@ async function font(name) {
 
 try {
   const [sans, mono] = await Promise.all([font("NotoSans.ttf"), font("NotoSansMono.ttf"), init()]);
-  start(demo, "#demo", sans, mono);
+  start(demo, "#demo", sans, mono, seed);
   status.textContent = "";
 } catch (error) {
   console.error(error);

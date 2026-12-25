@@ -11,8 +11,9 @@ apps/web-demos/build.sh
 python3 -m http.server --bind 127.0.0.1 -d apps/web-demos/dist 8080
 ```
 
-Then open <http://127.0.0.1:8080/?demo=standalone> or
-<http://127.0.0.1:8080/?demo=hud_3d>. Rendering uses WebGL 2. If `wasm-opt` is
+Then open <http://127.0.0.1:8080/>, which starts Farseed. `?seed=1234` opens
+another of its star systems, and `?demo=standalone` or `?demo=hud_3d` another
+example. Rendering uses WebGL 2. If `wasm-opt` is
 installed, the build uses it to make the module smaller.
 
 ## Differences from the desktop

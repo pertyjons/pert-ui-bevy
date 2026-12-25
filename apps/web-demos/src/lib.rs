@@ -14,6 +14,9 @@ use pert_ui::{FontData, FontSource};
 use pert_ui_bevy::PertUiConfig;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
+#[path = "../../../examples/farseed/main.rs"]
+#[expect(dead_code, reason = "`main` is the desktop entry point")]
+mod farseed;
 #[path = "../../../examples/hud_3d.rs"]
 #[expect(dead_code, reason = "`main` is the desktop entry point")]
 mod hud_3d;
@@ -24,16 +27,25 @@ mod standalone;
 /// Starts the example `name` on the canvas matching the CSS selector `canvas`,
 /// which is resized with its parent element.
 ///
+/// `seed` is the star system `farseed` opens; the other examples ignore it.
+///
 /// Returns once the event loop has been handed to the browser. A page can start
 /// one demo; load the page again for another.
 ///
 /// # Errors
 /// Fails if there is no such example or if a font cannot be read.
 #[wasm_bindgen]
-pub fn start(name: &str, canvas: String, sans: Vec<u8>, mono: Vec<u8>) -> Result<(), JsError> {
-    let build: fn(PertUiConfig) -> App = match name {
-        "hud_3d" => hud_3d::app,
-        "standalone" => standalone::app,
+pub fn start(
+    name: &str,
+    canvas: String,
+    sans: Vec<u8>,
+    mono: Vec<u8>,
+    seed: Option<u32>,
+) -> Result<(), JsError> {
+    let build: &dyn Fn(PertUiConfig) -> App = match name {
+        "farseed" => &|config| farseed::app(config, seed),
+        "hud_3d" => &hud_3d::app,
+        "standalone" => &standalone::app,
         _ => return Err(JsError::new(&format!("there is no example named {name:?}"))),
     };
     let fonts = FontSource::fixed(FontData::from_owned(sans), FontData::from_owned(mono))?;

@@ -153,7 +153,8 @@ These follow `../pert-ui/AGENTS.md`, adapted to this crate.
 - Rustdoc describes current behavior. Design history belongs in `plans/`.
 - Test observable behavior and contracts. Do not restate constants or mirror the
   implementation's own logic.
-- Tests live in `src/tests.rs`, never inline in production modules. Use
+- Tests live in `src/tests.rs`, or in `tests.rs` beside an example's `main.rs`,
+  never inline in production modules. Use
   `PertUiHost::tick_at` with explicit timestamps and `FontSource::none()` or
   `pert-ui-noto`, so tests depend on neither time nor installed fonts.
 - When behavior changes, update rustdoc, tests, `README.md` and the plan's
@@ -168,6 +169,8 @@ cargo fmt --check
 cargo clippy --all-targets
 cargo test
 cargo test host_paints_only_when_damaged    # single test, by name substring
+cargo test --example farseed                # the tests of that example
+cargo run --example farseed                 # the showcase; -- 1234 --1984 --galaxy, --market, --ship, --about
 cargo run --example standalone              # needs a desktop session
 cargo run --example hud_3d                  # HUD, arbitration, signals and ECS
 PERT_UI_SCREENSHOT=/path/ui.png cargo run --example standalone   # save and exit
@@ -179,7 +182,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | Markdown only | Links resolve, `git diff --check`, consistency with the code. |
 | Ordinary implementation | Format, Clippy, tests, rustdoc. |
 | Features, dependencies or `#[cfg]` code | The above plus the reduced feature sets below. |
-| `apps/web-demos`, examples or `wasm32` code | The above plus the web checks below, and a look at both demos in a browser. |
+| `apps/web-demos`, examples or `wasm32` code | The above plus the web checks below, and a look at the demos in a browser. |
 | Windowing, input or rendering | The above plus a run in a real window; headless tests do not establish native behavior. State it when that was not done. |
 
 ```bash
