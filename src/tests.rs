@@ -131,9 +131,6 @@ fn cursor_mapping_covers_all_standard_icons() {
 #[test]
 fn plugin_runs_headless_bevy_app_and_uploads_srgb_texture() {
     let mut app = App::new();
-    app.add_message::<AppExit>();
-    #[cfg(feature = "winit")]
-    app.add_message::<bevy_winit::RawWinitWindowEvent>();
     app.init_resource::<Assets<Image>>();
     app.add_plugins(PertUiPlugin::with_config(
         PertUiConfig::new()
@@ -184,8 +181,22 @@ fn plugin_runs_headless_bevy_app_and_uploads_srgb_texture() {
     );
     assert_eq!(image.data.as_ref().map(Vec::len), Some(160 * 100 * 4));
 
-    // A second update with no changes keeps revision and avoids re-uploading.
+    // A second update with no changes must leave the image alone.
+    let handle = handle.clone();
+    let marker = vec![7; 160 * 100 * 4];
+    app.world_mut()
+        .resource_mut::<Assets<Image>>()
+        .get_mut(&handle)
+        .expect("Image asset exists")
+        .data = Some(marker.clone());
     app.update();
+    assert_eq!(
+        app.world()
+            .resource::<Assets<Image>>()
+            .get(&handle)
+            .and_then(|image| image.data.as_ref()),
+        Some(&marker)
+    );
     assert_eq!(
         app.world()
             .resource::<PertUiTexture>()
@@ -260,6 +271,9 @@ mod wake {
     /// Far longer than any wake below should take, even on a loaded machine.
     const TIMEOUT: Duration = Duration::from_secs(10);
 
+    /// Limits work that stays overdue to a few hundred wakes per second.
+    const MIN_DELAY: Duration = Duration::from_millis(4);
+
     fn waker() -> (DeadlineWaker, mpsc::Receiver<Instant>) {
         let (sender, wakes) = mpsc::channel();
         let waker = DeadlineWaker::new(move || sender.send(Instant::now()).is_ok()).unwrap();
@@ -294,7 +308,7 @@ mod wake {
         for _ in 0..2 {
             let now = Instant::now();
             waker.schedule(Some(overdue), now);
-            assert!(wakes.recv_timeout(TIMEOUT).unwrap() > now);
+            assert!(wakes.recv_timeout(TIMEOUT).unwrap() >= now + MIN_DELAY);
         }
     }
 
@@ -309,40 +323,237 @@ mod wake {
 }
 
 #[cfg(feature = "winit")]
-#[test]
-fn held_modifiers_survive_a_cancelled_event() {
-    use crate::input::winit_bridge::RawInputState;
+mod input {
+    use crate::{PertUiHost, input::winit_bridge::RawInputState};
+    use pert_ui::{
+        Component, Element, EventContext, FontSource, InputOutcome, Point, PointerEvent,
+        PointerKind, RuntimeError, UpdateContext, host::HostIntegration,
+    };
+    use std::{cell::RefCell, rc::Rc, time::Duration};
     use winit::{
+        dpi::PhysicalPosition,
         event::{DeviceId, ElementState, MouseButton, WindowEvent},
         keyboard::ModifiersState,
     };
 
+    fn press() -> WindowEvent {
+        WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        }
+    }
+
+    fn holding_control(host: &mut PertUiHost) -> RawInputState {
+        let mut input = RawInputState::default();
+        let event = WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into());
+        input.forward(host, &event).unwrap();
+        assert!(host.runtime().keyboard().modifiers().control);
+        input
+    }
+
+    /// Winit does not report a held key again, so the next event must.
+    #[test]
+    fn held_modifiers_survive_cancelled_input_and_a_hidden_window() {
+        let mut host = PertUiHost::new(FontSource::none());
+        let mut input = holding_control(&mut host);
+        host.runtime_mut().cancel_input().unwrap();
+        assert!(!host.runtime().keyboard().modifiers().control);
+        let moved = WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(1.0, 1.0),
+        };
+        input.forward(&mut host, &moved).unwrap();
+        assert!(host.runtime().keyboard().modifiers().control);
+
+        host.set_occluded(true).unwrap();
+        host.set_occluded(false).unwrap();
+        assert!(!host.runtime().keyboard().modifiers().control);
+        input.forward(&mut host, &press()).unwrap();
+        assert!(host.runtime().keyboard().modifiers().control);
+    }
+
+    #[test]
+    fn a_click_advances_the_clock_of_an_idle_runtime() {
+        let mut host = PertUiHost::new(FontSource::none());
+        host.tick_at(Duration::ZERO).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        let mut input = RawInputState::default();
+        input.forward(&mut host, &press()).unwrap();
+        assert!(host.runtime().now() >= Duration::from_millis(5));
+    }
+
+    struct PressRecorder(Rc<RefCell<Vec<Point>>>);
+
+    impl Component for PressRecorder {
+        fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+
+        fn pointer_input(
+            &mut self,
+            _: &mut EventContext,
+            event: PointerEvent,
+        ) -> Result<InputOutcome, RuntimeError> {
+            if matches!(event.kind(), PointerKind::Press(_)) {
+                self.0.borrow_mut().push(event.position());
+            }
+            Ok(InputOutcome::Ignored)
+        }
+    }
+
+    #[test]
+    fn a_resting_pointer_follows_a_scale_change() {
+        let presses = Rc::new(RefCell::new(Vec::new()));
+        let mut host = PertUiHost::new(FontSource::none());
+        host.sync_viewport(400, 400, 1.0).unwrap();
+        host.mount_tree(Element::new("panel", PressRecorder(presses.clone())))
+            .unwrap();
+        host.tick_at(Duration::ZERO).unwrap();
+        let mut input = RawInputState::default();
+        let moved = WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(200.0, 100.0),
+        };
+        input.forward(&mut host, &moved).unwrap();
+        host.sync_viewport(400, 400, 2.0).unwrap();
+        input.forward(&mut host, &press()).unwrap();
+        assert_eq!(*presses.borrow(), [Point::new(100.0, 50.0).unwrap()]);
+    }
+}
+
+struct Focusable;
+
+impl Component for Focusable {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+}
+
+fn focused_host() -> (PertUiHost, pert_ui::WidgetId) {
     let mut host = PertUiHost::new(FontSource::none());
-    let runtime = host.runtime_mut();
-    let mut input = RawInputState::default();
-    input
-        .forward(
-            runtime,
-            &WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into()),
-        )
-        .unwrap();
-    assert!(runtime.keyboard().modifiers().control);
+    let field = host.mount_tree(Element::new("field", Focusable)).unwrap();
+    host.runtime_mut().focus(&field).unwrap();
+    (host, field)
+}
 
-    input.cancel(runtime).unwrap();
-    assert!(!runtime.keyboard().modifiers().control);
+#[test]
+fn visibility_reports_before_the_first_viewport_keep_focus() {
+    let (mut host, field) = focused_host();
+    host.set_occluded(false).unwrap();
+    assert_eq!(host.runtime().focused(), Some(field));
+}
 
-    // Winit does not report the held key again, so the next input must.
-    input
-        .forward(
-            runtime,
-            &WindowEvent::MouseInput {
-                device_id: DeviceId::dummy(),
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-            },
-        )
-        .unwrap();
-    assert!(runtime.keyboard().modifiers().control);
+#[test]
+fn focus_returns_only_with_the_focus_of_a_visible_window() {
+    let (mut host, field) = focused_host();
+    host.sync_viewport(64, 64, 1.0).unwrap();
+    host.set_occluded(true).unwrap();
+    host.set_focused(false);
+    host.set_occluded(false).unwrap();
+    host.tick_at(Duration::from_millis(1)).unwrap();
+    assert_eq!(host.runtime().focused(), None);
+
+    host.set_focused(true);
+    host.tick_at(Duration::from_millis(2)).unwrap();
+    assert_eq!(host.runtime().focused(), Some(field));
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn a_replaced_primary_window_does_not_inherit_occlusion() {
+    use bevy_window::WindowOccluded;
+
+    let mut app = App::new();
+    app.init_resource::<Assets<Image>>();
+    app.add_plugins(PertUiPlugin::with_config(
+        PertUiConfig::new().with_font_source(FontSource::none()),
+    ));
+    let first = app
+        .world_mut()
+        .spawn((Window::default(), PrimaryWindow))
+        .id();
+    app.world_mut().write_message(WindowOccluded {
+        window: first,
+        occluded: true,
+    });
+    app.update();
+    assert!(!app.world().non_send::<PertUiHost>().is_visible());
+
+    app.world_mut().despawn(first);
+    app.update();
+    assert!(!app.world().non_send::<PertUiHost>().is_visible());
+
+    app.world_mut().spawn((Window::default(), PrimaryWindow));
+    app.update();
+    assert!(app.world().non_send::<PertUiHost>().is_visible());
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn an_exit_written_when_the_window_closes_shuts_the_runtime_down() {
+    use bevy_app::{Last, OnAppExitSystems};
+    use bevy_ecs::message::MessageWriter;
+
+    let mut app = App::new();
+    app.add_plugins(PertUiPlugin::with_config(
+        PertUiConfig::new().with_font_source(FontSource::none()),
+    ));
+    // Bevy's `WindowPlugin` writes the exit in `Last`, before this set.
+    app.add_systems(
+        Last,
+        (|mut exit: MessageWriter<AppExit>| {
+            exit.write(AppExit::Success);
+        })
+        .before(OnAppExitSystems),
+    );
+    app.update();
+    assert!(app.world().non_send::<PertUiHost>().is_shut_down());
+}
+
+#[cfg(feature = "present")]
+#[test]
+fn a_renderer_without_the_blit_plugin_is_reported() {
+    use bevy_app::{Plugin, SubApp};
+
+    let mut app = App::new();
+    app.insert_sub_app(bevy_render::RenderApp, SubApp::new());
+    let plugin =
+        PertUiPlugin::with_config(PertUiConfig::new().with_font_source(FontSource::none()));
+    plugin.build(&mut app);
+    plugin.finish(&mut app);
+    assert_eq!(app.world().resource::<PertUiDiagnostics>().error_count(), 1);
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn an_older_frame_does_not_replace_a_newer_one() {
+    use crate::PertUiCpuPresenter;
+
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(8, 8, 1.0).unwrap();
+    let old = host.tick_at(Duration::ZERO).unwrap().unwrap();
+    host.sync_viewport(16, 16, 1.0).unwrap();
+    let new = host.tick_at(Duration::from_millis(1)).unwrap().unwrap();
+
+    let mut presenter = PertUiCpuPresenter::new();
+    let mut texture = PertUiTexture::default();
+    let mut images = Assets::<Image>::default();
+    assert!(
+        presenter
+            .sync_frame(&new, &mut texture, &mut images)
+            .unwrap()
+    );
+    assert!(
+        !presenter
+            .sync_frame(&old, &mut texture, &mut images)
+            .unwrap()
+    );
+    assert_eq!(texture.uploaded_revision(), new.revision());
 }
 
 #[cfg(feature = "clipboard")]

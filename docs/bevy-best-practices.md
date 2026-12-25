@@ -32,7 +32,8 @@ longer exist.
   and produce output in `PostUpdate`.
 - Systems without an explicit order may run in any order or in parallel. State
   every real dependency with `.chain()`, `.before()` or `.after()`, including
-  against Bevy's own sets such as `CursorSystems::Update`.
+  against Bevy's own sets such as `AssetEventSystems`. An order against a set
+  has no effect in another schedule than the one the set runs in.
 - Systems writing `Assets<T>` in `PostUpdate` should run
   `.before(AssetEventSystems)`; otherwise the change event can be sent a frame
   late. `Assets<T>` is exempt from ambiguity checks, so Bevy will not warn.

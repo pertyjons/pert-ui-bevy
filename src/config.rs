@@ -80,6 +80,8 @@ impl PertUiConfig {
     }
 
     /// Enables or disables Phase 1 CPU rasterization into a Bevy `Image` asset.
+    ///
+    /// Without the `cpu` feature the setting has no effect.
     pub const fn with_cpu_texture(mut self, enabled: bool) -> Self {
         self.enable_cpu_texture = enabled;
         self

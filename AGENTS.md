@@ -55,8 +55,9 @@ nothing without one. IME integration is missing.
 ## Invariants
 
 - **Threading:** `pert_ui::Runtime` is `!Send`; reach `PertUiHost` only through
-  `NonSend`/`NonSendMut`. What crosses to the render world is `PertUiFrame`
-  (`Arc<DisplayList>` plus revision), asserted `Send + Sync` in `src/lib.rs`.
+  `NonSend`/`NonSendMut`. The render world only gets the texture's `AssetId`.
+  `PertUiFrame` (`Arc<DisplayList>` plus revision) is asserted `Send + Sync` in
+  `src/lib.rs`, so that a GPU renderer can take it there later.
 - **Revision gating:** the revision increases only on an actual paint, and
   downstream stages skip an unchanged revision. A static UI must cost no repaint
   or upload.
@@ -68,11 +69,15 @@ nothing without one. IME integration is missing.
   it with premultiplied blending, never straight alpha.
 - **Composite target:** draw to the camera's `ViewTarget` output, not to
   `ExtractedWindow`; screenshots redirect only the former.
-- **Hidden windows:** an occluded or zero-sized window neither animates nor
+- **Hidden windows:** an occluded, invisible, removed or zero-sized window neither animates nor
   paints, but keeps its damage and still runs application timers.
 - **Keyboard:** route keys through `Runtime::command_key_input`, not `key_input`,
-  or shortcuts and held-input bindings break. Ignore synthetic key events. After
-  a failed event use `RawInputState::cancel`, which keeps held modifiers.
+  or shortcuts and held-input bindings break. Ignore synthetic key events.
+  Restate the held modifiers before every event, since the runtime forgets them.
+- **Input time:** flush the runtime at the current time before discrete input, or
+  a reactive app sees slow clicks as double-clicks.
+- **Window focus:** go through `PertUiHost::set_focused`, never
+  `Runtime::clear_focus`, so that the focused control is restored.
 - **HUD arbitration:** games read `PertUiInputState` in `Update`. `wants_pointer`
   covers only events handled that frame; a visible panel without a click handler
   reports `Ignored`, so clicks can fall through until `pert-ui-runtime` offers a

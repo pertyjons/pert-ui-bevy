@@ -3,7 +3,7 @@
 A 2D Bevy 0.20 integration plugin for [`pert-ui`](https://github.com/pertyjons/pert-ui).
 
 `pert-ui-bevy` drives the full `pert-ui` engine (retained components, signals,
-layout, text shaping and rasterization, focus, keyboard routing, IME, widgets)
+layout, text shaping and rasterization, focus, keyboard routing, widgets)
 through `pert_ui::host::HostIntegration`, while Bevy owns windows, the event
 loop, and presentation.
 
@@ -25,9 +25,9 @@ architecture and phased roadmap.
   produces immutable `Arc<DisplayList>` snapshots with a revision counter only
   when `needs_paint()` is true, and publishes `PertUiInputState` for game input
   arbitration.
-- **`RenderApp` / presentation:** Phase 1 rasterizes damaged `DisplayList`
-  scenes via `pert-ui-cpu` into an `Rgba8UnormSrgb` Bevy `Image` asset and
-  composites it over the window's cameras with premultiplied alpha; later
+- **Presentation:** Phase 1 rasterizes damaged `DisplayList` scenes in the main
+  world via `pert-ui-cpu` into an `Rgba8UnormSrgb` Bevy `Image` asset, and the
+  `RenderApp` composites it over the window's cameras with premultiplied alpha; later
   phases swap in a surface-free `pert-ui-wgpu` `SceneRenderer` behind the same
   cached-texture composite contract.
 

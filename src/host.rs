@@ -2,7 +2,8 @@
 
 use crate::{BackgroundPolicy, FrameRevision, PertUiBevyError, PertUiFrame};
 use pert_ui::{
-    Color, ColorRole, DrawError, Element, PhysicalExtent, Runtime, ThemeMode, Viewport, WidgetId,
+    Color, ColorRole, DrawError, Element, PhysicalExtent, Runtime, RuntimeError, ThemeMode,
+    Viewport, WidgetId,
     host::{HostIntegration, PresentationStatus, WindowError},
 };
 use std::{
@@ -36,7 +37,10 @@ pub struct PertUiHost {
     last_elapsed: Duration,
     last_viewport: Option<Viewport>,
     occluded: bool,
+    empty: bool,
     visible: bool,
+    focused: bool,
+    restore_focus: Option<WidgetId>,
     revision: FrameRevision,
     latest_frame: Option<PertUiFrame>,
     shutdown_errors: Vec<pert_ui::RuntimeError>,
@@ -69,7 +73,10 @@ impl PertUiHost {
             last_elapsed: Duration::ZERO,
             last_viewport: None,
             occluded: false,
+            empty: false,
             visible: true,
+            focused: true,
+            restore_focus: None,
             revision: FrameRevision::default(),
             latest_frame: None,
             shutdown_errors: Vec::new(),
@@ -143,18 +150,20 @@ impl PertUiHost {
         }
         if physical_width == 0 || physical_height == 0 {
             let changed = self.last_viewport.take().is_some();
+            self.empty = true;
             self.sync_visibility()?;
             return Ok(changed);
         }
         let extent = PhysicalExtent::new(physical_width, physical_height);
         let viewport = Viewport::from_physical(extent, scale_factor)?;
-        if self.last_viewport == Some(viewport) {
-            return Ok(false);
+        let changed = self.last_viewport != Some(viewport);
+        if changed {
+            self.runtime.set_viewport(viewport)?;
+            self.last_viewport = Some(viewport);
         }
-        self.runtime.set_viewport(viewport)?;
-        self.last_viewport = Some(viewport);
+        self.empty = false;
         self.sync_visibility()?;
-        Ok(true)
+        Ok(changed)
     }
 
     /// Records whether the window is completely hidden from view.
@@ -172,13 +181,66 @@ impl PertUiHost {
         self.sync_visibility()
     }
 
+    /// Records whether the window has keyboard focus. A new host assumes it has.
+    ///
+    /// Losing it ends held input and remembers the focused control, which gets
+    /// focus back once the window has it again. Call this before revealing a
+    /// window, so that an open dialog does not take focus in the background.
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+        if !focused {
+            self.remember_focus();
+            self.runtime.clear_focus();
+        }
+    }
+
+    /// Whether the window is currently neither occluded nor empty.
+    pub(crate) const fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     fn sync_visibility(&mut self) -> Result<(), PertUiBevyError> {
-        let visible = self.last_viewport.is_some() && !self.occluded;
+        let visible = !self.empty && !self.occluded;
         if visible != self.visible {
+            if !visible {
+                // Hiding clears focus inside the runtime.
+                self.remember_focus();
+            }
             self.runtime.set_window_visible(visible)?;
             self.visible = visible;
+            if visible && !self.focused {
+                self.runtime.forget_suspended_focus();
+            }
         }
         Ok(())
+    }
+
+    fn remember_focus(&mut self) {
+        if let Some(focused) = self.runtime.focused() {
+            self.restore_focus = Some(focused);
+        }
+    }
+
+    /// Gives focus back to the control that lost it with the window, unless
+    /// something else has taken focus or the control can no longer have it.
+    fn restore_focus(&mut self) -> Result<(), PertUiBevyError> {
+        if !self.focused || !self.visible {
+            return Ok(());
+        }
+        let Some(control) = self.restore_focus.take() else {
+            return Ok(());
+        };
+        let mounted = self.runtime.window_of(&control).is_ok();
+        if self.runtime.focused().is_some() || !mounted || !self.runtime.can_focus(&control)? {
+            return Ok(());
+        }
+        match self.runtime.focus(&control) {
+            Ok(())
+            | Err(RuntimeError::Hidden | RuntimeError::Unmounted | RuntimeError::ModalBlocked) => {
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Advances the host using a monotonic real-time clock, flushes pending UI
@@ -193,8 +255,31 @@ impl PertUiHost {
     /// Returns runtime, draw, or [`PertUiBevyError::UnsettledScene`] errors;
     /// on error the previous [`Self::latest_frame`] remains intact.
     pub fn tick_now(&mut self) -> Result<Option<PertUiFrame>, PertUiBevyError> {
-        let elapsed = self.started_at.elapsed().max(self.last_elapsed);
-        self.tick_at(elapsed)
+        self.tick_at(self.started_at.elapsed())
+    }
+
+    /// Brings the runtime up to the current time without painting.
+    ///
+    /// Discrete input needs this first: in a reactive app the runtime's clock
+    /// has stood still since the last update, so two slow clicks would look
+    /// like a double-click.
+    #[cfg(feature = "winit")]
+    pub(crate) fn flush_now(&mut self) -> Result<(), PertUiBevyError> {
+        if self.shut_down || self.runtime.is_closed() {
+            return Ok(());
+        }
+        self.flush_at(self.started_at.elapsed()).map(drop)
+    }
+
+    /// Flushes at `now`, or at the latest earlier time if that is later, and
+    /// returns the time used.
+    fn flush_at(&mut self, now: Duration) -> Result<Duration, PertUiBevyError> {
+        let now = now.max(self.last_elapsed);
+        self.last_elapsed = now;
+        let _report = self.runtime.flush_windows(now)?;
+        self.reject_unsupported_presentation_requests()?;
+        self.restore_focus()?;
+        Ok(now)
     }
 
     /// Deterministic version of [`Self::tick_now`] taking an explicit monotonic
@@ -206,11 +291,7 @@ impl PertUiHost {
         if self.shut_down || self.runtime.is_closed() {
             return Ok(None);
         }
-        let now = now.max(self.last_elapsed);
-        self.last_elapsed = now;
-
-        let _report = self.runtime.flush_windows(now)?;
-        self.reject_unsupported_presentation_requests()?;
+        let now = self.flush_at(now)?;
 
         // Keep the damage of a hidden window until it is shown again.
         if !self.visible || !self.runtime.needs_paint() {
@@ -282,7 +363,7 @@ impl PertUiHost {
 
     /// Shuts down the `pert-ui` runtime and drains retained shutdown errors.
     ///
-    /// Safe to call more than once; subsequent calls return an empty slice.
+    /// Safe to call more than once; later calls return the same errors.
     pub fn shutdown(&mut self) -> &[pert_ui::RuntimeError] {
         if !self.shut_down {
             self.runtime.shutdown();

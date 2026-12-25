@@ -5,24 +5,23 @@ use crate::{
 };
 #[cfg(feature = "winit")]
 use bevy_app::Startup;
-use bevy_app::{App, AppExit, Last, Plugin, PostUpdate, PreUpdate};
+use bevy_app::{App, AppExit, Last, OnAppExitSystems, Plugin, PostUpdate, PreUpdate};
 #[cfg(feature = "cpu")]
 use bevy_asset::{AssetEventSystems, Assets};
 #[cfg(feature = "winit")]
 use bevy_ecs::system::NonSend;
 use bevy_ecs::{
+    change_detection::DetectChangesMut,
     entity::Entity,
     message::MessageReader,
     query::With,
     resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
-    system::{Commands, NonSendMut, Query, Res, ResMut},
+    system::{Commands, Local, NonSendMut, Query, Res, ResMut},
 };
 #[cfg(feature = "cpu")]
 use bevy_image::Image;
-use bevy_window::{
-    CursorIcon as BevyCursorIcon, CursorSystems, PrimaryWindow, Window, WindowOccluded,
-};
+use bevy_window::{CursorIcon as BevyCursorIcon, PrimaryWindow, Window, WindowOccluded};
 use pert_ui::host::HostIntegration;
 
 #[cfg(feature = "cpu")]
@@ -37,6 +36,7 @@ use crate::input::winit_bridge::RawInputState;
 /// [`PertUiSystems::Input`] in [`PreUpdate`] (or read [`PertUiInputState`] in
 /// [`bevy_app::Update`]).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
+#[non_exhaustive]
 pub enum PertUiSystems {
     /// Drains raw window input and dispatches it into `pert-ui` (`PreUpdate`).
     Input,
@@ -46,7 +46,7 @@ pub enum PertUiSystems {
     Flush,
     /// Uploads damaged scenes to [`PertUiTexture`] (`PostUpdate`).
     Render,
-    /// Synchronizes resolved cursor icon and IME state back to Bevy windows (`PostUpdate`).
+    /// Synchronizes the resolved cursor icon back to the Bevy window (`PostUpdate`).
     SyncWindowState,
 }
 
@@ -98,6 +98,16 @@ struct PluginRuntimeOptions {
 }
 
 /// Bevy 0.20 plugin that hosts a [`PertUiHost`] on Bevy's main thread.
+///
+/// It adds no other plugins. `DefaultPlugins` contains everything it can use:
+///
+/// - `WindowPlugin` and `WinitPlugin` for a window, input and waking.
+/// - `AssetPlugin` and `ImagePlugin` for [`PertUiTexture`].
+/// - `RenderPlugin` and `CorePipelinePlugin` to draw over the window.
+///
+/// Without some of them the matching part does nothing, so the plugin also runs
+/// headless. `RenderPlugin` without `CorePipelinePlugin` is reported in
+/// [`PertUiDiagnostics`], unless window presentation is disabled.
 pub struct PertUiPlugin {
     config: std::sync::Mutex<Option<PertUiConfig>>,
 }
@@ -177,6 +187,8 @@ impl Plugin for PertUiPlugin {
                 #[cfg(feature = "present")]
                 present_to_window,
             })
+            // Headless apps lack the plugins that register these.
+            .add_message::<AppExit>()
             .add_message::<WindowOccluded>();
 
         #[cfg(feature = "cpu")]
@@ -186,11 +198,15 @@ impl Plugin for PertUiPlugin {
 
         #[cfg(feature = "winit")]
         {
+            app.add_message::<bevy_winit::RawWinitWindowEvent>();
             app.insert_non_send(RawInputState::default());
             app.add_systems(Startup, install_winit_wake_delivery);
             app.add_systems(
                 PostUpdate,
-                schedule_deadline_wake.after(PertUiSystems::Flush),
+                // Rasterizing first could make a new deadline look overdue.
+                schedule_deadline_wake
+                    .after(PertUiSystems::Flush)
+                    .before(PertUiSystems::Render),
             );
             app.add_systems(
                 PreUpdate,
@@ -211,10 +227,6 @@ impl Plugin for PertUiPlugin {
             )
                 .chain(),
         )
-        .configure_sets(
-            PostUpdate,
-            PertUiSystems::SyncWindowState.before(CursorSystems::Update),
-        )
         .add_systems(
             PreUpdate,
             sync_primary_viewport.in_set(PertUiSystems::SyncViewport),
@@ -224,7 +236,8 @@ impl Plugin for PertUiPlugin {
             PostUpdate,
             sync_cursor_icon_system.in_set(PertUiSystems::SyncWindowState),
         )
-        .add_systems(Last, shutdown_on_app_exit);
+        // The app does not update again after an exit written in `Last`.
+        .add_systems(Last, shutdown_on_app_exit.in_set(OnAppExitSystems));
 
         #[cfg(feature = "cpu")]
         if enable_cpu_texture {
@@ -243,6 +256,15 @@ impl Plugin for PertUiPlugin {
             .resource::<PluginRuntimeOptions>()
             .present_to_window
         {
+            return;
+        }
+        if app.get_sub_app(bevy_render::RenderApp).is_none() {
+            return;
+        }
+        if !app.is_plugin_added::<bevy_core_pipeline::blit::BlitPlugin>() {
+            app.world_mut()
+                .resource_mut::<PertUiDiagnostics>()
+                .record("drawing over the window requires CorePipelinePlugin");
             return;
         }
         #[cfg(feature = "winit")]
@@ -303,35 +325,54 @@ fn forward_raw_winit_input(
         events.clear();
         return;
     }
-    let primary_entity = primary.iter().next();
+    let Some(primary) = primary.iter().next() else {
+        // Other windows do not show this UI, so their input is not for it.
+        events.clear();
+        let cursor_icon = input_state.cursor_icon;
+        input_state.set_if_neq(PertUiInputState {
+            cursor_icon,
+            ..PertUiInputState::default()
+        });
+        return;
+    };
+    raw_state.select_window(primary);
     let mut pointer_handled = false;
     let mut key_handled = false;
 
     for raw in events.read() {
-        if let Some(expected) = primary_entity {
-            let matches_primary = bevy_winit::WINIT_WINDOWS
-                .with_borrow(|windows| windows.get_window_entity(raw.window_id) == Some(expected));
-            if !matches_primary {
-                continue;
-            }
+        let matches_primary = bevy_winit::WINIT_WINDOWS
+            .with_borrow(|windows| windows.get_window_entity(raw.window_id) == Some(primary));
+        if !matches_primary {
+            continue;
         }
-        match raw_state.forward(host.runtime_mut(), &raw.event) {
+        match raw_state.forward(&mut host, &raw.event) {
             Ok(summary) => {
                 pointer_handled |= summary.pointer_handled;
                 key_handled |= summary.key_handled;
             }
             Err(err) => {
                 diagnostics.record(err);
-                if let Err(err) = raw_state.cancel(host.runtime_mut()) {
+                if let Err(err) = host.runtime_mut().cancel_input() {
                     diagnostics.record(err);
                 }
             }
         }
     }
 
-    input_state.wants_pointer = pointer_handled;
-    input_state.wants_keyboard = key_handled || host.runtime().focused().is_some();
-    input_state.text_input_active = host.runtime().text_input_state().is_some();
+    let cursor_icon = input_state.cursor_icon;
+    input_state.set_if_neq(PertUiInputState {
+        wants_pointer: pointer_handled,
+        wants_keyboard: key_handled || host.runtime().focused().is_some(),
+        text_input_active: host.runtime().text_input_state().is_some(),
+        cursor_icon,
+    });
+}
+
+/// Primary window last seen by [`sync_primary_viewport`].
+#[derive(Default)]
+struct SeenPrimaryWindow {
+    entity: Option<Entity>,
+    occluded: bool,
 }
 
 fn sync_primary_viewport(
@@ -339,15 +380,35 @@ fn sync_primary_viewport(
     mut diagnostics: ResMut<PertUiDiagnostics>,
     windows: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut occlusion: MessageReader<WindowOccluded>,
+    mut seen: Local<SeenPrimaryWindow>,
 ) {
-    let Some((entity, window)) = windows.iter().next() else {
+    let current = windows.iter().next();
+    let entity = current.map(|(entity, _)| entity);
+    if seen.entity != entity {
+        // Hiding ends the input held in the old window, and the UI stays hidden
+        // until there is a new one.
+        if seen.entity.is_some()
+            && let Err(err) = host.set_occluded(true)
+        {
+            diagnostics.record(err);
+        }
+        *seen = SeenPrimaryWindow {
+            entity,
+            occluded: false,
+        };
+    }
+    let Some((entity, window)) = current else {
         occlusion.clear();
         return;
     };
     let latest = occlusion.read().filter(|change| change.window == entity);
-    if let Some(change) = latest.last()
-        && let Err(err) = host.set_occluded(change.occluded)
-    {
+    if let Some(change) = latest.last() {
+        seen.occluded = change.occluded;
+    }
+    if !host.is_visible() {
+        host.set_focused(window.focused);
+    }
+    if let Err(err) = host.set_occluded(seen.occluded || !window.visible) {
         diagnostics.record(err);
     }
     if let Err(err) = host.sync_viewport(
@@ -374,9 +435,13 @@ fn flush_and_paint(
             diagnostics.record(err);
         }
     }
-    input_state.wants_keyboard = host.runtime().focused().is_some();
-    input_state.text_input_active = host.runtime().text_input_state().is_some();
-    input_state.cursor_icon = host.runtime().cursor_icon();
+    let wants_pointer = input_state.wants_pointer;
+    input_state.set_if_neq(PertUiInputState {
+        wants_pointer,
+        wants_keyboard: host.runtime().focused().is_some(),
+        text_input_active: host.runtime().text_input_state().is_some(),
+        cursor_icon: host.runtime().cursor_icon(),
+    });
 }
 
 #[cfg(feature = "cpu")]

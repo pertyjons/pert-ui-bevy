@@ -159,6 +159,9 @@ impl PertUiCpuPresenter {
     /// Returns `Ok(true)` if the texture was updated, or `Ok(false)` if it was
     /// already up to date.
     ///
+    /// Revisions are only comparable within one [`crate::PertUiHost`], so use a
+    /// new [`PertUiTexture`] for another host.
+    ///
     /// # Errors
     /// Returns [`crate::PertUiBevyError::CpuRender`] if `CpuRenderer::render`
     /// refuses the scene (for example due to an empty viewport or size limit).
@@ -168,7 +171,7 @@ impl PertUiCpuPresenter {
         texture: &mut PertUiTexture,
         images: &mut Assets<Image>,
     ) -> Result<bool, crate::PertUiBevyError> {
-        if texture.uploaded_revision == frame.revision() && texture.image.is_some() {
+        if frame.revision() <= texture.uploaded_revision && texture.image.is_some() {
             return Ok(false);
         }
         let rendered = self.renderer.render(frame.scene())?;

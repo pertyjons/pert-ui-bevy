@@ -79,11 +79,14 @@ pub(crate) mod winit_bridge {
     //! Translation helpers from `winit` 0.30 events (`RawWinitWindowEvent`) to
     //! `pert-ui` runtime input types.
 
+    use crate::{PertUiBevyError, PertUiHost};
+    use bevy_ecs::entity::Entity;
     use pert_ui::{
         CommandKey, CommandKeyInput, InputOutcome, KeyAction, KeyCode, Modifiers, Point,
-        PointerButton, PointerEvent, PointerKind, Runtime, RuntimeError, host::HostIntegration,
+        PointerButton, PointerEvent, PointerKind, Runtime, RuntimeError,
     };
     use winit::{
+        dpi::PhysicalPosition,
         event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
         keyboard::{
             Key, KeyCode as NativeKey, ModifiersState, NamedKey, NativeKeyCode, PhysicalKey,
@@ -259,13 +262,15 @@ pub(crate) mod winit_bridge {
         }
     }
 
-    /// Per-window raw input tracker retaining last pointer position and
-    /// modifier state across Bevy updates.
+    /// Raw input state of the primary window, kept across Bevy updates.
     #[derive(Clone, Copy, Debug, Default)]
     pub(crate) struct RawInputState {
-        last_pointer: Point,
-        modifiers: Modifiers,
-        modifiers_dirty: bool,
+        window: Option<Entity>,
+        /// Physical, because the scale can change while the pointer rests.
+        pointer: PhysicalPosition<f64>,
+        /// Last native report. Without one, the runtime derives the modifiers
+        /// from the held keys.
+        modifiers: Option<Modifiers>,
     }
 
     /// Outcome of forwarding one raw winit window event to `pert-ui`.
@@ -276,52 +281,63 @@ pub(crate) mod winit_bridge {
     }
 
     impl RawInputState {
-        /// Forwards one winit [`WindowEvent`] to `runtime` in arrival order.
+        /// Forgets the pointer and modifiers of any window other than `window`.
+        pub(crate) fn select_window(&mut self, window: Entity) {
+            if self.window != Some(window) {
+                *self = Self {
+                    window: Some(window),
+                    ..Self::default()
+                };
+            }
+        }
+
+        /// Forwards one winit [`WindowEvent`] to `host` in arrival order.
         pub(crate) fn forward(
             &mut self,
-            runtime: &mut Runtime,
+            host: &mut PertUiHost,
             event: &WindowEvent,
-        ) -> Result<DispatchSummary, RuntimeError> {
+        ) -> Result<DispatchSummary, PertUiBevyError> {
             let mut summary = DispatchSummary::default();
+            if matches!(
+                event,
+                WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::KeyboardInput { .. }
+            ) {
+                host.flush_now()?;
+            }
+            if let WindowEvent::Focused(focused) = event {
+                host.set_focused(*focused);
+                return Ok(summary);
+            }
+            let runtime = host.runtime_mut();
+            // The runtime forgets held modifiers when it cancels input or the
+            // window is hidden, but winit reports only changes.
+            if let Some(modifiers) = self.modifiers {
+                runtime.native_modifiers(modifiers)?;
+            }
             match event {
                 WindowEvent::ModifiersChanged(mods) => {
-                    self.modifiers = modifiers(mods.state());
-                    self.modifiers_dirty = false;
-                    runtime.native_modifiers(self.modifiers)?;
-                }
-                WindowEvent::Focused(false) => {
-                    runtime.clear_focus();
-                    // Focus loss clears modifiers inside `pert-ui`; re-supply
-                    // our last native report before the next discrete input.
-                    self.modifiers_dirty = true;
+                    let modifiers = modifiers(mods.state());
+                    self.modifiers = Some(modifiers);
+                    runtime.native_modifiers(modifiers)?;
                 }
                 WindowEvent::CursorMoved { position, .. } => {
-                    let viewport = runtime.viewport();
-                    if let Ok(pt) = viewport.to_logical(position.x, position.y) {
-                        self.last_pointer = pt;
-                        let outcome =
-                            runtime.pointer_input(PointerEvent::new(pt, PointerKind::Move))?;
-                        summary.pointer_handled = outcome == InputOutcome::Handled;
-                    }
+                    self.pointer = *position;
+                    summary.pointer_handled = self.point(runtime, PointerKind::Move)?;
                 }
                 WindowEvent::CursorLeft { .. } => {
-                    let outcome = runtime
-                        .pointer_input(PointerEvent::new(self.last_pointer, PointerKind::Leave))?;
-                    summary.pointer_handled = outcome == InputOutcome::Handled;
+                    summary.pointer_handled = self.point(runtime, PointerKind::Leave)?;
                 }
                 WindowEvent::MouseInput { state, button, .. } => {
-                    self.resync_modifiers(runtime)?;
                     let btn = mouse_button(*button);
                     let kind = match state {
                         ElementState::Pressed => PointerKind::Press(btn),
                         ElementState::Released => PointerKind::Release(btn),
                     };
-                    let outcome =
-                        runtime.pointer_input(PointerEvent::new(self.last_pointer, kind))?;
-                    summary.pointer_handled = outcome == InputOutcome::Handled;
+                    summary.pointer_handled = self.point(runtime, kind)?;
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
-                    self.resync_modifiers(runtime)?;
                     let (dx, dy) = match delta {
                         MouseScrollDelta::LineDelta(x, y) => {
                             (-f64::from(*x) * 32.0, -f64::from(*y) * 32.0)
@@ -332,11 +348,8 @@ pub(crate) mod winit_bridge {
                         }
                     };
                     if let Ok(scroll) = Point::new(dx as f32, dy as f32) {
-                        let outcome = runtime.pointer_input(PointerEvent::new(
-                            self.last_pointer,
-                            PointerKind::Scroll(scroll),
-                        ))?;
-                        summary.pointer_handled = outcome == InputOutcome::Handled;
+                        summary.pointer_handled =
+                            self.point(runtime, PointerKind::Scroll(scroll))?;
                     }
                 }
                 WindowEvent::KeyboardInput {
@@ -344,7 +357,6 @@ pub(crate) mod winit_bridge {
                     is_synthetic: false,
                     ..
                 } => {
-                    self.resync_modifiers(runtime)?;
                     summary.key_handled = self.forward_key(runtime, key_event)?;
                 }
                 _ => {}
@@ -352,26 +364,19 @@ pub(crate) mod winit_bridge {
             Ok(summary)
         }
 
-        /// Cancels active input after a failed event.
-        ///
-        /// This clears the runtime's modifiers although the keys may still be
-        /// held, and winit reports only changes, so they are supplied again
-        /// before the next input.
-        pub(crate) fn cancel(&mut self, runtime: &mut Runtime) -> Result<(), RuntimeError> {
-            self.modifiers_dirty = true;
-            runtime.cancel_input()
-        }
-
-        fn resync_modifiers(&mut self, runtime: &mut Runtime) -> Result<(), RuntimeError> {
-            if self.modifiers_dirty {
-                runtime.native_modifiers(self.modifiers)?;
-                self.modifiers_dirty = false;
-            }
-            Ok(())
+        /// Sends `kind` at the pointer and returns whether it was handled. A
+        /// position outside the coordinate range is ignored.
+        fn point(&self, runtime: &mut Runtime, kind: PointerKind) -> Result<bool, RuntimeError> {
+            let viewport = runtime.viewport();
+            let Ok(point) = viewport.to_logical(self.pointer.x, self.pointer.y) else {
+                return Ok(false);
+            };
+            let outcome = runtime.pointer_input(PointerEvent::new(point, kind))?;
+            Ok(outcome == InputOutcome::Handled)
         }
 
         fn forward_key(
-            &mut self,
+            &self,
             runtime: &mut Runtime,
             event: &KeyEvent,
         ) -> Result<bool, RuntimeError> {
@@ -385,6 +390,7 @@ pub(crate) mod winit_bridge {
             let base = event.key_without_modifiers();
             let text = event.text.as_deref();
             let has_text = text.is_some_and(|s| s.chars().any(|c| !c.is_control()));
+            let held = self.modifiers.unwrap_or_default();
             let input = CommandKeyInput {
                 physical,
                 action,
@@ -392,7 +398,7 @@ pub(crate) mod winit_bridge {
                 logical: logical_key(&event.logical_key),
                 has_text,
                 composing: matches!(event.logical_key, Key::Dead(_))
-                    || (self.modifiers.control && self.modifiers.alt && has_text),
+                    || (held.control && held.alt && has_text),
             };
             let dispatch = runtime.command_key_input(input)?;
             if dispatch.deliver_text

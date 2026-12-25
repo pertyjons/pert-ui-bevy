@@ -48,6 +48,12 @@ struct CompositePipeline(Option<(CachedRenderPipelineId, BlitPipelineKey)>);
 #[derive(Resource)]
 struct RenderWake(bevy_winit::EventLoopProxy<bevy_winit::WinitUserEvent>);
 
+/// Most consecutive frames requested while waiting for GPU resources, about two
+/// seconds at 60 Hz. After that something has failed for good, and the pass only
+/// tries again when the app updates for another reason.
+#[cfg(feature = "winit")]
+const MAX_WAITING_WAKES: u32 = 120;
+
 /// Adds the composite pass to `render_app`.
 pub(crate) fn add_composite_pass(render_app: &mut SubApp) {
     render_app
@@ -148,6 +154,7 @@ fn composite_ui(
     views: Query<(&ExtractedCamera, &ViewTarget)>,
     mut cached: Local<Option<(TextureViewId, BindGroup)>>,
     #[cfg(feature = "winit")] wake: Option<Res<RenderWake>>,
+    #[cfg(feature = "winit")] mut waited: Local<u32>,
 ) {
     let Some(image) = texture.0 else {
         return;
@@ -168,12 +175,22 @@ fn composite_ui(
         // update again, and the UI would stay invisible until the next event.
         #[cfg(feature = "winit")]
         if let Some(wake) = wake
-            && let Err(err) = wake.0.send_event(bevy_winit::WinitUserEvent::WakeUp)
+            && *waited < MAX_WAITING_WAKES
         {
-            bevy_log::debug!("pert-ui-bevy: the event loop has closed: {err}");
+            *waited += 1;
+            if let Err(err) = wake.0.send_event(bevy_winit::WinitUserEvent::WakeUp) {
+                bevy_log::debug!("pert-ui-bevy: the event loop has closed: {err}");
+            }
+            if *waited == MAX_WAITING_WAKES {
+                bevy_log::error!("pert-ui-bevy: the UI texture or its pipeline is not ready");
+            }
         }
         return;
     };
+    #[cfg(feature = "winit")]
+    {
+        *waited = 0;
+    }
 
     let view_id = image.texture_view.id();
     if cached.as_ref().is_none_or(|(id, _)| *id != view_id) {
