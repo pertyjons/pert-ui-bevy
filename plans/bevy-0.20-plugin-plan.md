@@ -165,8 +165,9 @@ schedule-based rendering in `Core2d`, `Core3d`, and `RenderGraph`):
 ### Phase 1 — End-to-end 2D host prototype (CPU renderer → Bevy texture)
 
 Done: input and viewport bridge, cursor sync, wake delivery and deadline timer,
-hidden windows, composite pass, clipboard and `examples/standalone`. Remaining:
-IME and `examples/hud_3d`.
+hidden windows, composite pass, clipboard, `examples/standalone` and
+`examples/hud_3d`. Remaining: IME, and complete HUD arbitration once
+`pert-ui-runtime` offers it.
 
 Goal: prove the entire host integration in real desktop windows before touching
 `pert-ui-wgpu`.

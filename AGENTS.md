@@ -159,6 +159,7 @@ cargo clippy --all-targets
 cargo test
 cargo test host_paints_only_when_damaged    # single test, by name substring
 cargo run --example standalone              # needs a desktop session
+cargo run --example hud_3d                  # HUD, arbitration, signals and ECS
 PERT_UI_SCREENSHOT=/path/ui.png cargo run --example standalone   # save and exit
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
