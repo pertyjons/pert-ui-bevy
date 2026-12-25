@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pert-ui-bevy demos</title>
+    <link rel="icon" href="data:," />
+    <style>
+      html, body { height: 100%; margin: 0; }
+      body { display: flex; flex-direction: column; background: #16181d; color: #e6e8ec; font: 14px system-ui, sans-serif; }
+      nav { display: flex; gap: 1rem; padding: 0.6rem 1rem; }
+      nav a { color: #9aa3b2; text-decoration: none; }
+      nav a[aria-current] { color: inherit; font-weight: 600; }
+      #status { margin-left: auto; }
+      #stage { flex: 1; min-height: 0; overflow: hidden; }
+      canvas { display: block; outline: none; }
+    </style>
+  </head>
+  <body>
+    <nav>
+      <a href="?demo=standalone">Standalone UI</a>
+      <a href="?demo=hud_3d">3D HUD</a>
+      <span id="status" role="status">Loading…</span>
+    </nav>
+    <main id="stage"><canvas id="demo" aria-label="pert-ui-bevy demo"></canvas></main>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

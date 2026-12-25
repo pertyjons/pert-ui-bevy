@@ -243,4 +243,13 @@ Work performed in the sibling `pert-ui` repository (zero Bevy dependencies):
    visible presentation damage (`needs_paint`).
 4. **Diagnostics & ergonomics:** non-panicking error reporting resource/events,
    typed ECS↔`Signal` synchronization helpers (one-way projections + action
-   queues), and optional Wasm/browser investigation as a separate milestone.
+   queues).
+
+### Browser demos
+
+Done: the library builds for `wasm32-unknown-unknown`, and `apps/web-demos` runs
+the examples in a browser through WebGL 2 with a continuous event loop.
+
+Not done: waking a reactive app for deadlines (`setTimeout`), the browser
+clipboard, `Cmd` shortcuts on macOS, touch and IME. `pert-ui-web` in the sibling
+repository solves all but the first for its own host, but keeps the code private.

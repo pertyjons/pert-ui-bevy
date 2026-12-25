@@ -36,6 +36,11 @@ const OPACITY_STEP: f32 = 0.1;
 const MIN_OPACITY: f32 = 0.3;
 
 fn main() -> AppExit {
+    app(PertUiConfig::new()).run()
+}
+
+/// Builds the example. `apps/web-demos` runs it in a browser with its own fonts.
+pub(crate) fn app(config: PertUiConfig) -> App {
     let mut app = App::new();
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
@@ -45,9 +50,7 @@ fn main() -> AppExit {
             }),
             ..default()
         }),
-        PertUiPlugin::with_config(
-            PertUiConfig::new().with_background(BackgroundPolicy::Transparent),
-        ),
+        PertUiPlugin::with_config(config.with_background(BackgroundPolicy::Transparent)),
     ))
     .init_resource::<SceneClicks>()
     .add_systems(Startup, (spawn_scene, mount_hud))
@@ -57,7 +60,7 @@ fn main() -> AppExit {
         app.insert_resource(ScreenshotPath(path.into()))
             .add_systems(Update, take_screenshot);
     }
-    app.run()
+    app
 }
 
 #[derive(Component)]

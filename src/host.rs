@@ -1,15 +1,13 @@
 //! Main-thread (`!Send`) host owning [`pert_ui::Runtime`].
 
 use crate::{BackgroundPolicy, FrameRevision, PertUiBevyError, PertUiFrame};
+use bevy_platform::time::Instant;
 use pert_ui::{
     Color, ColorRole, DrawError, Element, PhysicalExtent, Runtime, RuntimeError, ThemeMode,
     Viewport, WidgetId,
     host::{HostIntegration, PresentationStatus, WindowError},
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 /// Maximum number of bounded flushes attempted within a single frame when
 /// `Runtime::paint` reports [`DrawError::PendingUpdates`].
@@ -334,7 +332,7 @@ impl PertUiHost {
 
     /// [`Self::next_deadline`] on the system's monotonic clock, or `None` when
     /// nothing is scheduled or the host has shut down.
-    #[cfg(feature = "winit")]
+    #[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
     pub(crate) fn next_wake(&self) -> Option<Instant> {
         if self.shut_down || self.runtime.is_closed() {
             return None;

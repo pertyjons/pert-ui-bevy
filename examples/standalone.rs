@@ -12,10 +12,15 @@ use pert_ui::prelude::{
     Button, Column, Field, Form, IntoElement, Label, RuntimeError, ScrollArea, ScrollAxes, Spinner,
     TextArea, TextField, ThemeMode,
 };
-use pert_ui_bevy::{PertUiHost, PertUiPlugin};
+use pert_ui_bevy::{PertUiConfig, PertUiHost, PertUiPlugin};
 use std::{path::PathBuf, time::Duration};
 
 fn main() -> AppExit {
+    app(PertUiConfig::new()).run()
+}
+
+/// Builds the example. `apps/web-demos` runs it in a browser with its own fonts.
+pub(crate) fn app(config: PertUiConfig) -> App {
     let mut app = App::new();
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
@@ -26,7 +31,7 @@ fn main() -> AppExit {
             }),
             ..default()
         }),
-        PertUiPlugin::new(),
+        PertUiPlugin::with_config(config),
     ))
     .insert_resource(WinitSettings::desktop_app())
     .add_systems(Startup, (spawn_camera, mount_ui));
@@ -34,7 +39,7 @@ fn main() -> AppExit {
         app.insert_resource(ScreenshotPath(path.into()))
             .add_systems(Update, take_screenshot);
     }
-    app.run()
+    app
 }
 
 /// Bevy presents a window only when a camera renders to it.

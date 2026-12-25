@@ -85,13 +85,14 @@ pub(crate) mod winit_bridge {
         CommandKey, CommandKeyInput, InputOutcome, KeyAction, KeyCode, Modifiers, Point,
         PointerButton, PointerEvent, PointerKind, Runtime, RuntimeError,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
     use winit::{
         dpi::PhysicalPosition,
         event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
         keyboard::{
             Key, KeyCode as NativeKey, ModifiersState, NamedKey, NativeKeyCode, PhysicalKey,
         },
-        platform::modifier_supplement::KeyEventExtModifierSupplement,
     };
 
     /// Converts winit modifier flags to `pert-ui`'s [`Modifiers`].
@@ -262,6 +263,34 @@ pub(crate) mod winit_bridge {
         }
     }
 
+    /// Best guess at what a key types without modifiers, which browsers do not
+    /// report.
+    ///
+    /// The digit row is taken to carry its digit, as on every layout that needs
+    /// Shift for another character there. Other keys only lose their case, so a
+    /// shortcut on shifted punctuation is not recognized.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    #[must_use]
+    pub(crate) fn unshifted_key(physical: KeyCode, logical: CommandKey) -> CommandKey {
+        let CommandKey::Character(ch) = logical else {
+            return logical;
+        };
+        CommandKey::Character(match physical {
+            _ if ch.is_alphanumeric() => ch.to_lowercase().next().unwrap_or(ch),
+            KeyCode::Digit0 => '0',
+            KeyCode::Digit1 => '1',
+            KeyCode::Digit2 => '2',
+            KeyCode::Digit3 => '3',
+            KeyCode::Digit4 => '4',
+            KeyCode::Digit5 => '5',
+            KeyCode::Digit6 => '6',
+            KeyCode::Digit7 => '7',
+            KeyCode::Digit8 => '8',
+            KeyCode::Digit9 => '9',
+            _ => ch,
+        })
+    }
+
     /// Raw input state of the primary window, kept across Bevy updates.
     #[derive(Clone, Copy, Debug, Default)]
     pub(crate) struct RawInputState {
@@ -387,15 +416,19 @@ pub(crate) mod winit_bridge {
                 ElementState::Pressed => KeyAction::Press,
                 ElementState::Released => KeyAction::Release,
             };
-            let base = event.key_without_modifiers();
             let text = event.text.as_deref();
             let has_text = text.is_some_and(|s| s.chars().any(|c| !c.is_control()));
             let held = self.modifiers.unwrap_or_default();
+            let logical = logical_key(&event.logical_key);
+            #[cfg(not(target_arch = "wasm32"))]
+            let base = logical_key(&event.key_without_modifiers());
+            #[cfg(target_arch = "wasm32")]
+            let base = logical.map(|key| unshifted_key(physical, key));
             let input = CommandKeyInput {
                 physical,
                 action,
-                base: logical_key(&base),
-                logical: logical_key(&event.logical_key),
+                base,
+                logical,
                 has_text,
                 composing: matches!(event.logical_key, Key::Dead(_))
                     || (held.control && held.alt && has_text),

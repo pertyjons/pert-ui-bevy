@@ -1,4 +1,6 @@
 /target
+/apps/web-demos/target
+/apps/web-demos/dist
 Cargo.lock
 *.swp
 *~

@@ -324,10 +324,13 @@ mod wake {
 
 #[cfg(feature = "winit")]
 mod input {
-    use crate::{PertUiHost, input::winit_bridge::RawInputState};
+    use crate::{
+        PertUiHost,
+        input::winit_bridge::{RawInputState, unshifted_key},
+    };
     use pert_ui::{
-        Component, Element, EventContext, FontSource, InputOutcome, Point, PointerEvent,
-        PointerKind, RuntimeError, UpdateContext, host::HostIntegration,
+        CommandKey, Component, Element, EventContext, FontSource, InputOutcome, KeyCode, Point,
+        PointerEvent, PointerKind, RuntimeError, UpdateContext, host::HostIntegration,
     };
     use std::{cell::RefCell, rc::Rc, time::Duration};
     use winit::{
@@ -335,6 +338,19 @@ mod input {
         event::{DeviceId, ElementState, MouseButton, WindowEvent},
         keyboard::ModifiersState,
     };
+
+    #[test]
+    fn a_shifted_key_is_unshifted_without_help_from_the_platform() {
+        let unshifted = |physical, ch| unshifted_key(physical, CommandKey::Character(ch));
+        assert_eq!(unshifted(KeyCode::KeyP, 'P'), CommandKey::Character('p'));
+        // Swedish and US layouts type different characters with Shift+2.
+        assert_eq!(unshifted(KeyCode::Digit2, '"'), CommandKey::Character('2'));
+        assert_eq!(unshifted(KeyCode::Digit2, '@'), CommandKey::Character('2'));
+        // On a French layout Shift types the digit itself.
+        assert_eq!(unshifted(KeyCode::Digit2, '2'), CommandKey::Character('2'));
+        let enter = CommandKey::Named(KeyCode::Enter);
+        assert_eq!(unshifted_key(KeyCode::Enter, enter), enter);
+    }
 
     fn press() -> WindowEvent {
         WindowEvent::MouseInput {

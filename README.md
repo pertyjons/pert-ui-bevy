@@ -40,6 +40,10 @@ cargo test
 cargo clippy --all-targets
 ```
 
+The same examples run in a browser; see
+[apps/web-demos](apps/web-demos/README.md) for how to build them and what is
+missing there.
+
 ## License
 
 Dual-licensed under MIT or Apache-2.0, matching `pert-ui` and Bevy.

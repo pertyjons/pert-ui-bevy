@@ -8,7 +8,7 @@ use bevy_app::Startup;
 use bevy_app::{App, AppExit, Last, OnAppExitSystems, Plugin, PostUpdate, PreUpdate};
 #[cfg(feature = "cpu")]
 use bevy_asset::{AssetEventSystems, Assets};
-#[cfg(feature = "winit")]
+#[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
 use bevy_ecs::system::NonSend;
 use bevy_ecs::{
     change_detection::DetectChangesMut,
@@ -108,6 +108,10 @@ struct PluginRuntimeOptions {
 /// Without some of them the matching part does nothing, so the plugin also runs
 /// headless. `RenderPlugin` without `CorePipelinePlugin` is reported in
 /// [`PertUiDiagnostics`], unless window presentation is disabled.
+///
+/// On `wasm32` there is no thread to wait for UI deadlines, so animations and
+/// timers advance only when Bevy updates. Use a continuous
+/// `bevy_winit::WinitSettings`, such as `WinitSettings::game()`, there.
 pub struct PertUiPlugin {
     config: std::sync::Mutex<Option<PertUiConfig>>,
 }
@@ -162,7 +166,7 @@ impl Plugin for PertUiPlugin {
         if let Err(err) = host.apply_background(background) {
             diagnostics.record(err);
         }
-        #[cfg(feature = "clipboard")]
+        #[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
         if let Err(err) = host
             .runtime_mut()
             .set_clipboard(crate::clipboard::DesktopClipboard::default())
@@ -201,6 +205,7 @@ impl Plugin for PertUiPlugin {
             app.add_message::<bevy_winit::RawWinitWindowEvent>();
             app.insert_non_send(RawInputState::default());
             app.add_systems(Startup, install_winit_wake_delivery);
+            #[cfg(not(target_arch = "wasm32"))]
             app.add_systems(
                 PostUpdate,
                 // Rasterizing first could make a new deadline look overdue.
@@ -285,24 +290,28 @@ impl Plugin for PertUiPlugin {
 
 #[cfg(feature = "winit")]
 fn install_winit_wake_delivery(
-    mut commands: Commands,
     host: NonSendMut<PertUiHost>,
     proxy: Option<Res<bevy_winit::EventLoopProxyWrapper>>,
-    mut diagnostics: ResMut<PertUiDiagnostics>,
+    #[cfg(not(target_arch = "wasm32"))] mut commands: Commands,
+    #[cfg(not(target_arch = "wasm32"))] mut diagnostics: ResMut<PertUiDiagnostics>,
 ) {
     let Some(proxy) = proxy else {
         return;
     };
     let proxy = (*proxy).clone();
     let wake = move || proxy.send_event(bevy_winit::WinitUserEvent::WakeUp).is_ok();
+    #[cfg(target_arch = "wasm32")]
+    host.runtime().set_wake_delivery(wake);
+    #[cfg(not(target_arch = "wasm32"))]
     host.runtime().set_wake_delivery(wake.clone());
+    #[cfg(not(target_arch = "wasm32"))]
     match crate::wake::DeadlineWaker::new(wake) {
         Ok(waker) => commands.insert_resource(waker),
         Err(err) => diagnostics.record(format_args!("cannot start the wake thread: {err}")),
     }
 }
 
-#[cfg(feature = "winit")]
+#[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
 fn schedule_deadline_wake(
     host: NonSend<PertUiHost>,
     waker: Option<ResMut<crate::wake::DeadlineWaker>>,

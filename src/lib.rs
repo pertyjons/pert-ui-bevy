@@ -7,7 +7,7 @@
 //!
 //! See `plans/bevy-0.20-plugin-plan.md` for the phased architecture and roadmap.
 
-#[cfg(feature = "clipboard")]
+#[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
 mod clipboard;
 mod config;
 mod error;
@@ -19,7 +19,7 @@ mod present;
 mod render;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "winit")]
+#[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
 mod wake;
 
 pub use config::{BackgroundPolicy, PertUiConfig};

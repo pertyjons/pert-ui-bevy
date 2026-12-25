@@ -52,6 +52,11 @@ Per-frame data flow, wired in `src/plugin.rs`:
 Only the primary window is handled, and it needs a camera, since Bevy presents
 nothing without one. IME integration is missing.
 
+`apps/web-demos` is a separate, unpublished package that compiles the files in
+`examples/` for a browser. Keep demo code in `examples/`, so that both platforms
+run the same demos, and page-specific code in that package. On `wasm32` the
+library has no wake thread and no clipboard.
+
 ## Invariants
 
 - **Threading:** `pert_ui::Runtime` is `!Send`; reach `PertUiHost` only through
@@ -64,7 +69,7 @@ nothing without one. IME integration is missing.
 - **Bounded settling:** `paint()` can return `PendingUpdates`; `tick_at` reflushes
   at most `MAX_SETTLE_FLUSHES` times.
 - **Clock:** the UI runs on monotonic real time, never Bevy's virtual or pausable
-  time.
+  time. Take `Instant` from `bevy_platform`; the one in `std` panics on `wasm32`.
 - **Color:** the texture is `Rgba8UnormSrgb` with premultiplied alpha. Composite
   it with premultiplied blending, never straight alpha.
 - **Composite target:** draw to the camera's `ViewTarget` output, not to
@@ -174,6 +179,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | Markdown only | Links resolve, `git diff --check`, consistency with the code. |
 | Ordinary implementation | Format, Clippy, tests, rustdoc. |
 | Features, dependencies or `#[cfg]` code | The above plus the reduced feature sets below. |
+| `apps/web-demos`, examples or `wasm32` code | The above plus the web checks below, and a look at both demos in a browser. |
 | Windowing, input or rendering | The above plus a run in a real window; headless tests do not establish native behavior. State it when that was not done. |
 
 ```bash
@@ -184,6 +190,11 @@ cargo clippy --all-targets --no-default-features --features clipboard
 cargo clippy --all-targets --no-default-features --features winit,wayland
 cargo clippy --lib --no-default-features --features clipboard,cpu,present,winit,wayland
 cargo test --no-default-features
+```
+
+```bash
+cargo clippy --manifest-path apps/web-demos/Cargo.toml --target wasm32-unknown-unknown
+apps/web-demos/build.sh    # needs the wasm-bindgen command
 ```
 
 On Linux `winit` needs `wayland` or `x11` as well. The `--lib` run matters: the `bevy` dev-dependency enables extra features in the
