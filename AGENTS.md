@@ -50,7 +50,7 @@ Per-frame data flow, wired in `src/plugin.rs`:
    primary window's camera output, once per frame after `camera_driver`.
 
 Only the primary window is handled, and it needs a camera, since Bevy presents
-nothing without one. IME and clipboard integration are missing.
+nothing without one. IME integration is missing.
 
 ## Invariants
 
@@ -71,7 +71,8 @@ nothing without one. IME and clipboard integration are missing.
 - **Hidden windows:** an occluded or zero-sized window neither animates nor
   paints, but keeps its damage and still runs application timers.
 - **Keyboard:** route keys through `Runtime::command_key_input`, not `key_input`,
-  or shortcuts and held-input bindings break. Ignore synthetic key events.
+  or shortcuts and held-input bindings break. Ignore synthetic key events. After
+  a failed event use `RawInputState::cancel`, which keeps held modifiers.
 - **HUD arbitration:** games read `PertUiInputState` in `Update`. `wants_pointer`
   covers only events handled that frame; a visible panel without a click handler
   reports `Ignored`, so clicks can fall through until `pert-ui-runtime` offers a
@@ -173,12 +174,13 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 cargo clippy --all-targets --no-default-features
 cargo clippy --all-targets --no-default-features --features cpu
 cargo clippy --all-targets --no-default-features --features present
+cargo clippy --all-targets --no-default-features --features clipboard
 cargo clippy --all-targets --no-default-features --features winit,wayland
-cargo clippy --lib --no-default-features --features cpu,present,winit
+cargo clippy --lib --no-default-features --features clipboard,cpu,present,winit,wayland
 cargo test --no-default-features
 ```
 
-The `--lib` run matters: the `bevy` dev-dependency enables extra features in the
+On Linux `winit` needs `wayland` or `x11` as well. The `--lib` run matters: the `bevy` dev-dependency enables extra features in the
 other builds, which can hide a missing one. The plugin-level test needs `cpu`, so `--no-default-features` silently skips it.
 `Cargo.lock` is gitignored, so dependency resolution can differ between machines.
 `.cargo/config.toml` makes `cargo update` skip versions younger than the

@@ -152,6 +152,13 @@ impl Plugin for PertUiPlugin {
         if let Err(err) = host.apply_background(background) {
             diagnostics.record(err);
         }
+        #[cfg(feature = "clipboard")]
+        if let Err(err) = host
+            .runtime_mut()
+            .set_clipboard(crate::clipboard::DesktopClipboard::default())
+        {
+            diagnostics.record(err);
+        }
 
         #[cfg(not(feature = "cpu"))]
         let _ = enable_cpu_texture;
@@ -315,7 +322,7 @@ fn forward_raw_winit_input(
             }
             Err(err) => {
                 diagnostics.record(err);
-                if let Err(err) = host.runtime_mut().cancel_input() {
+                if let Err(err) = raw_state.cancel(host.runtime_mut()) {
                     diagnostics.record(err);
                 }
             }

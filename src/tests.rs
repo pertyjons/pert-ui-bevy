@@ -307,3 +307,76 @@ mod wake {
         assert!(wakes.try_recv().is_err());
     }
 }
+
+#[cfg(feature = "winit")]
+#[test]
+fn held_modifiers_survive_a_cancelled_event() {
+    use crate::input::winit_bridge::RawInputState;
+    use winit::{
+        event::{DeviceId, ElementState, MouseButton, WindowEvent},
+        keyboard::ModifiersState,
+    };
+
+    let mut host = PertUiHost::new(FontSource::none());
+    let runtime = host.runtime_mut();
+    let mut input = RawInputState::default();
+    input
+        .forward(
+            runtime,
+            &WindowEvent::ModifiersChanged(ModifiersState::CONTROL.into()),
+        )
+        .unwrap();
+    assert!(runtime.keyboard().modifiers().control);
+
+    input.cancel(runtime).unwrap();
+    assert!(!runtime.keyboard().modifiers().control);
+
+    // Winit does not report the held key again, so the next input must.
+    input
+        .forward(
+            runtime,
+            &WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+            },
+        )
+        .unwrap();
+    assert!(runtime.keyboard().modifiers().control);
+}
+
+#[cfg(feature = "clipboard")]
+mod clipboard {
+    use crate::clipboard::{DesktopClipboard, classify};
+    use pert_ui::{Clipboard, ClipboardError};
+
+    #[test]
+    fn failures_keep_their_class_and_description() {
+        assert_eq!(
+            classify(&arboard::Error::ContentNotAvailable),
+            ClipboardError::NoText
+        );
+        assert_eq!(
+            classify(&arboard::Error::ClipboardOccupied),
+            ClipboardError::Busy
+        );
+        assert_eq!(
+            classify(&arboard::Error::Unknown {
+                description: "display server timeout".into()
+            }),
+            ClipboardError::Failed("display server timeout".into())
+        );
+    }
+
+    /// Only reads, so that it leaves the user's clipboard alone, and never
+    /// prints what it finds.
+    #[test]
+    #[ignore = "requires a desktop session"]
+    fn the_desktop_clipboard_is_reachable() {
+        let result = DesktopClipboard::default().read_text().map(drop);
+        assert!(
+            matches!(result, Ok(()) | Err(ClipboardError::NoText)),
+            "{result:?}"
+        );
+    }
+}

@@ -7,6 +7,8 @@
 //!
 //! See `plans/bevy-0.20-plugin-plan.md` for the phased architecture and roadmap.
 
+#[cfg(feature = "clipboard")]
+mod clipboard;
 mod config;
 mod error;
 mod host;

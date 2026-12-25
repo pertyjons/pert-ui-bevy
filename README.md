@@ -10,7 +10,7 @@ loop, and presentation.
 ## Status
 
 **Early prototype (Phase 1).** The UI is rasterized on the CPU and drawn over the
-primary window. IME, clipboard and multi-window support are missing. See
+primary window. IME and multi-window support are missing. See
 [plans/bevy-0.20-plugin-plan.md](plans/bevy-0.20-plugin-plan.md) for the full
 architecture and phased roadmap.
 

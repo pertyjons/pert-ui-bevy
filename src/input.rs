@@ -352,6 +352,16 @@ pub(crate) mod winit_bridge {
             Ok(summary)
         }
 
+        /// Cancels active input after a failed event.
+        ///
+        /// This clears the runtime's modifiers although the keys may still be
+        /// held, and winit reports only changes, so they are supplied again
+        /// before the next input.
+        pub(crate) fn cancel(&mut self, runtime: &mut Runtime) -> Result<(), RuntimeError> {
+            self.modifiers_dirty = true;
+            runtime.cancel_input()
+        }
+
         fn resync_modifiers(&mut self, runtime: &mut Runtime) -> Result<(), RuntimeError> {
             if self.modifiers_dirty {
                 runtime.native_modifiers(self.modifiers)?;
