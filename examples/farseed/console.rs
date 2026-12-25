@@ -3,6 +3,7 @@
 use super::{
     about,
     atlas::Atlas,
+    bridge::{Line, Windscreen},
     galaxy::Galaxy,
     instruments::{ElevationPlot, Lamps, Orbit, Pages, Profile, SceneView, StarChart},
     market::Trader,
@@ -27,6 +28,7 @@ use std::{cell::Cell, rc::Rc};
 pub(crate) enum Page {
     #[default]
     Planet,
+    Bridge,
     Galaxy,
     Market,
     Ship,
@@ -89,10 +91,59 @@ impl Setting {
 }
 
 /// A setting as the user edits it, in percent.
-struct Dial {
+pub(crate) struct Dial {
     setting: Setting,
     parameter: Parameter<f32>,
     host: ParameterHost<f32>,
+}
+
+impl Dial {
+    /// Its value, also while it is being turned.
+    pub(crate) fn percent(&self) -> Result<f32, RuntimeError> {
+        Ok(self.parameter.snapshot().get()?.effective)
+    }
+
+    pub(crate) fn set_percent(&self, percent: f32) -> Result<(), RuntimeError> {
+        self.host.write_base(percent)
+    }
+}
+
+/// Creates dials for `settings` that belong to `ui`.
+pub(crate) fn make_dials(
+    ui: &mut Runtime,
+    settings: &[Setting],
+) -> Result<Rc<[Dial]>, RuntimeError> {
+    let mut dials = Vec::new();
+    for (setting, object) in settings.iter().zip(1..) {
+        let id = ParameterId::new(1, object, "setting")?;
+        let spec = ParameterSpec::new(setting.label(), 0.0, 100.0, 50.0)?;
+        let (parameter, host) = ui.parameter(id, spec)?;
+        dials.push(Dial {
+            setting: *setting,
+            parameter,
+            host,
+        });
+    }
+    Ok(dials.into())
+}
+
+/// A dial as a knob below its name.
+pub(crate) fn dial_cell(dial: &Dial, diameter: u16) -> Result<Element, RuntimeError> {
+    let knob = Knob::new(dial.parameter.clone())
+        .variant(KnobVariant::Orbit)
+        .diameter(Length::from(diameter))
+        .show_value(true)
+        .unit("%")
+        .decimal_places(0)
+        .map_err(ApplicationError::new)?;
+    Ok(Column::new([
+        Label::new(dial.setting.label()).key("label"),
+        Tooltip::new(knob.key("knob"), dial.setting.help()).key("help"),
+    ])
+    .align(Align::Center)
+    .gap(4)
+    .key(dial.setting.label())
+    .with_grow(1))
 }
 
 /// The texts and readings of the data sheet.
@@ -140,6 +191,10 @@ pub(crate) struct Console {
     sheet: Sheet,
     /// The component whose place the scene is centered in.
     pub(crate) view: WidgetId,
+    /// The same on the bridge.
+    pub(crate) windscreen: WidgetId,
+    /// Leads to the deck on the bridge.
+    pub(crate) line: Rc<Line>,
     pub(crate) about: AboutPlaces,
     #[cfg(test)]
     pub(crate) root: WidgetId,
@@ -185,25 +240,19 @@ impl Console {
             story: text(),
             tech_level: ui.signal(0),
         };
-        let mut dials = Vec::new();
-        for (setting, object) in Setting::ALL.into_iter().zip(1..) {
-            let id = ParameterId::new(1, object, "setting").map_err(RuntimeError::from)?;
-            let spec = ParameterSpec::new(setting.label(), 0.0, 100.0, 50.0)
-                .map_err(RuntimeError::from)?;
-            let (parameter, host) = ui.parameter(id, spec)?;
-            dials.push(Dial {
-                setting,
-                parameter,
-                host,
-            });
-        }
-
-        let dials: Rc<[Dial]> = dials.into();
+        let dials = make_dials(ui, &Setting::ALL)?;
         let view = SceneView::new(
             orbit.clone(),
             sheet.title.read_only(),
             sheet.subtitle.read_only(),
         );
+        let line = Rc::new(Line::default());
+        let ahead = SceneView::new(
+            orbit.clone(),
+            sheet.title.read_only(),
+            sheet.subtitle.read_only(),
+        );
+        let windscreen = Windscreen::new(ahead, line.clone());
         let center = Column::new([
             view.key("view").with_grow(1),
             panel(
@@ -225,6 +274,7 @@ impl Console {
             page.read_only(),
             [
                 (Page::Planet, body.key("planet")),
+                (Page::Bridge, windscreen.key("windscreen")),
                 (Page::Galaxy, atlas_page.key("galaxy")),
                 (Page::Market, market_page.key("market")),
                 (Page::Ship, ship::page(&trader)?.key("ship")),
@@ -243,10 +293,6 @@ impl Console {
         let toasts = ToastController::new(ui);
         let page_host = ToastHost::new(toasts.clone(), content.key("page"));
         let root = ui.mount_tree(Container::new(page_host.key("host")).padding(8).key("root"))?;
-        let view = ui
-            .find_descendant(&root, "view")?
-            .ok_or(RuntimeError::from(ApplicationError::new(ViewMissing)))?;
-
         let place = |key: &str| {
             ui.find_descendant(&root, key)?
                 .ok_or(RuntimeError::from(ApplicationError::new(ViewMissing)))
@@ -271,7 +317,9 @@ impl Console {
             profile,
             dials,
             sheet,
-            view,
+            view: place("view")?,
+            windscreen: place("windscreen")?,
+            line,
             about,
             #[cfg(test)]
             root,
@@ -332,6 +380,17 @@ impl Console {
             *dial.setting.of(&mut settings) = dial.parameter.snapshot().get()?.effective / 100.0;
         }
         Ok(settings)
+    }
+
+    /// What the dial for `setting` says, in percent.
+    pub(crate) fn percent(&self, setting: Setting) -> Result<f32, RuntimeError> {
+        let dial = self.dials.iter().find(|dial| dial.setting == setting);
+        dial.map_or(Ok(0.0), Dial::percent)
+    }
+
+    pub(crate) fn set_percent(&self, setting: Setting, percent: f32) -> Result<(), RuntimeError> {
+        let dial = self.dials.iter().find(|dial| dial.setting == setting);
+        dial.map_or(Ok(()), |dial| dial.set_percent(percent))
     }
 
     /// Tells the user about a new rank.
@@ -403,7 +462,7 @@ pub(crate) fn panel(title: &str, content: Element) -> Container {
     )
 }
 
-fn glass(content: Element) -> Container {
+pub(crate) fn glass(content: Element) -> Container {
     Container::new(content)
         .background_paint_role(PaintRole::PanelBackground)
         .clip_shape(PANEL_SHAPE)
@@ -452,6 +511,7 @@ fn top_bar(
         page.clone(),
         [
             Choice::new(Page::Planet, "Planet"),
+            Choice::new(Page::Bridge, "Bridge"),
             Choice::new(Page::Galaxy, "Galaxy"),
             Choice::new(Page::Market, "Market"),
             Choice::new(Page::Ship, "Ship"),
@@ -553,23 +613,7 @@ fn world_panel(dials: &Rc<[Dial]>, seed: &Signal<i64>) -> Result<Column, Runtime
     for (index, pair) in dials.chunks(2).enumerate() {
         let mut cells = Vec::new();
         for dial in pair {
-            let knob = Knob::new(dial.parameter.clone())
-                .variant(KnobVariant::Orbit)
-                .diameter(Length::from(60))
-                .show_value(true)
-                .unit("%")
-                .decimal_places(0)
-                .map_err(ApplicationError::new)?;
-            cells.push(
-                Column::new([
-                    Label::new(dial.setting.label()).key("label"),
-                    Tooltip::new(knob.key("knob"), dial.setting.help()).key("help"),
-                ])
-                .align(Align::Center)
-                .gap(4)
-                .key(dial.setting.label())
-                .with_grow(1),
-            );
+            cells.push(dial_cell(dial, 60)?);
         }
         rows.push(Row::new(cells).key(format!("dials-{index}")));
     }

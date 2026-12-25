@@ -36,7 +36,7 @@ impl Orbit {
     pub(crate) const FARTHEST: f32 = 8.0;
     const STEEPEST: f32 = 1.35;
 
-    fn turned(self, yaw: f32, pitch: f32) -> Self {
+    pub(crate) fn turned(self, yaw: f32, pitch: f32) -> Self {
         Self {
             yaw: (self.yaw + yaw).rem_euclid(std::f32::consts::TAU),
             pitch: (self.pitch + pitch).clamp(-Self::STEEPEST, Self::STEEPEST),
@@ -66,6 +66,8 @@ pub(crate) struct SceneView {
 }
 
 impl SceneView {
+    const INSET: f32 = 10.0;
+
     pub(crate) fn new(
         orbit: Signal<Orbit>,
         title: ReadSignal<String>,
@@ -78,6 +80,25 @@ impl SceneView {
             shown: Default::default(),
             grab: None,
         }
+    }
+
+    /// Paints the name of the system in the upper left corner.
+    pub(crate) fn paint_title(&self, p: &mut Painter) -> Result<(), DrawError> {
+        let room = Some(p.size().width() - 4.0 * Self::INSET);
+        let [title, subtitle] = &self.shown;
+        let title = p.text(&title.to_uppercase(), room, TextStyle::Heading)?;
+        let below = title.size().height();
+        let corner = 2.0 * Self::INSET;
+        title.paint(
+            p,
+            Point::new(corner, corner)?,
+            p.color(ColorRole::OnSurface),
+        )?;
+        p.text(subtitle, room, TextStyle::MonospaceCaption)?.paint(
+            p,
+            Point::new(corner, corner + below + 2.0)?,
+            p.color(ColorRole::Secondary),
+        )
     }
 }
 
@@ -172,7 +193,7 @@ impl Component for SceneView {
     }
 
     fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
-        const INSET: f32 = 10.0;
+        const INSET: f32 = SceneView::INSET;
         const ARM: f32 = 22.0;
         let (width, height) = (p.size().width(), p.size().height());
         if width < 160.0 || height < 120.0 {
@@ -193,20 +214,8 @@ impl Component for SceneView {
                 )?;
             }
         }
+        self.paint_title(p)?;
         let room = Some(width - 4.0 * INSET);
-        let [title, subtitle] = &self.shown;
-        let title = p.text(&title.to_uppercase(), room, TextStyle::Heading)?;
-        let below = title.size().height();
-        title.paint(
-            p,
-            Point::new(2.0 * INSET, 2.0 * INSET)?,
-            p.color(ColorRole::OnSurface),
-        )?;
-        p.text(subtitle, room, TextStyle::MonospaceCaption)?.paint(
-            p,
-            Point::new(2.0 * INSET, 2.0 * INSET + below + 2.0)?,
-            p.color(ColorRole::Secondary),
-        )?;
         let hint = p.text("drag to orbit   scroll to zoom", room, TextStyle::Caption)?;
         hint.paint(
             p,
@@ -653,6 +662,115 @@ impl Component for Lamps {
                 self.lit,
                 Self::COUNT
             ))),
+            ..ComponentDetails::default()
+        }
+    }
+}
+
+/// What a [`Gauge`] shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Reading {
+    /// From 0 at the start of the scale through 1 at its end.
+    pub(crate) share: f32,
+    pub(crate) text: String,
+}
+
+/// How the scale of a [`Gauge`] runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Scale {
+    /// From the lower left over the top to the lower right.
+    Sweep,
+    /// All the way around, from the top.
+    Compass,
+}
+
+/// A round instrument with a needle.
+pub(crate) struct Gauge {
+    label: &'static str,
+    scale: Scale,
+    source: ReadSignal<Reading>,
+    shown: Reading,
+}
+
+impl Gauge {
+    pub(crate) fn new(label: &'static str, scale: Scale, source: ReadSignal<Reading>) -> Self {
+        Self {
+            label,
+            scale,
+            source,
+            shown: Reading::default(),
+        }
+    }
+
+    /// Radians clockwise from the top.
+    fn angle(&self, share: f32) -> f32 {
+        use std::f32::consts::{FRAC_PI_4, TAU};
+        match self.scale {
+            Scale::Sweep => (share.clamp(0.0, 1.0) - 0.5) * 6.0 * FRAC_PI_4,
+            Scale::Compass => share * TAU,
+        }
+    }
+}
+
+impl Component for Gauge {
+    fn update(&mut self, cx: &mut UpdateContext) -> Result<(), RuntimeError> {
+        self.shown = cx.read_paint(&self.source)?;
+        Ok(())
+    }
+
+    fn measure(&self, _: &MeasureContext<'_>, space: Constraints) -> Result<Size, RuntimeError> {
+        Ok(Size::new(84.0, space.height().unwrap_or(110.0))?)
+    }
+
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        const TICKS: u8 = 12;
+        let (width, height) = (p.size().width(), p.size().height());
+        let label = p.text(self.label, None, TextStyle::Caption)?;
+        let value = p.text(&self.shown.text, None, TextStyle::MonospaceCaption)?;
+        let (above, below) = (label.size().height(), value.size().height());
+        let radius = (width.min(height - above - below) / 2.0 - 3.0).max(1.0);
+        let (x, y) = (width / 2.0, above + (height - above - below) / 2.0);
+        let at = |share: f32, reach: f32| {
+            let (sin, cos) = self.angle(share).sin_cos();
+            Point::new(x + sin * reach * radius, y - cos * reach * radius)
+        };
+        label.paint(
+            p,
+            Point::new((width - label.size().width()) / 2.0, 0.0)?,
+            p.color(ColorRole::OnSurface),
+        )?;
+        value.paint(
+            p,
+            Point::new((width - value.size().width()) / 2.0, height - below)?,
+            p.color(ColorRole::Secondary),
+        )?;
+
+        let edge = (0..=48)
+            .map(|step| at(f32::from(step as u8) / 48.0, 1.0))
+            .collect::<Result<Vec<_>, _>>()?;
+        let thin = StrokeStyle::new(Length::from(1));
+        p.stroke_polyline(&edge, thin, p.color(ColorRole::Outline))?;
+        for tick in 0..=TICKS {
+            let share = f32::from(tick) / f32::from(TICKS);
+            let inner = if tick % 3 == 0 { 0.76 } else { 0.87 };
+            p.stroke_polyline(
+                &[at(share, inner)?, at(share, 0.97)?],
+                thin,
+                p.color(ColorRole::Muted),
+            )?;
+        }
+        p.stroke_polyline(
+            &[at(self.shown.share, -0.18)?, at(self.shown.share, 0.8)?],
+            StrokeStyle::new(Length::from(2)),
+            p.color(ColorRole::Primary),
+        )?;
+        dot(p, Point::new(x, y)?, 3.5, p.color(ColorRole::Primary))
+    }
+
+    fn inspect(&self) -> ComponentDetails {
+        let name = format!("{}: {}", self.label, self.shown.text);
+        ComponentDetails {
+            semantics: Some(Semantics::new(SemanticRole::Image).name(name)),
             ..ComponentDetails::default()
         }
     }

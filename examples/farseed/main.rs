@@ -9,6 +9,7 @@
 //! cargo run --example farseed                  # opens system 8795
 //! cargo run --example farseed -- 1234          # opens another one
 //! cargo run --example farseed -- 1234 --1984   # starts as a vector display
+//! cargo run --example farseed -- --bridge      # starts on the bridge, with panels in the scene
 //! cargo run --example farseed -- --galaxy      # starts at the map of all systems
 //! cargo run --example farseed -- --market      # starts among prices and cargo
 //! cargo run --example farseed -- --ship        # starts at the drawing of the ship
@@ -21,8 +22,10 @@
 
 mod about;
 mod atlas;
+mod bridge;
 mod console;
 mod crawl;
+mod deck;
 mod galaxy;
 mod instruments;
 mod map;
@@ -43,7 +46,9 @@ use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
 };
+use bridge::Bridge;
 use console::{Console, Page};
+use pert_ui::FontSource;
 use pert_ui_bevy::{BackgroundPolicy, PertUiConfig, PertUiHost, PertUiPlugin, PertUiSystems};
 use scene::{Displayed, Globes};
 use std::{path::PathBuf, time::Duration};
@@ -63,6 +68,8 @@ fn main() -> Result<AppExit, String> {
     for argument in std::env::args().skip(1) {
         if argument == "--1984" {
             era = Era::Retro;
+        } else if argument == "--bridge" {
+            page = Page::Bridge;
         } else if argument == "--galaxy" {
             page = Page::Galaxy;
         } else if argument == "--market" {
@@ -107,16 +114,18 @@ pub(crate) fn app(config: PertUiConfig, seed: Option<u32>) -> App {
         PertUiPlugin::with_config(config.with_background(BackgroundPolicy::Transparent)),
     ))
     .insert_resource(opening)
-    .add_systems(Startup, (scene::spawn, mount_console))
+    .add_systems(Startup, (scene::spawn, bridge::build, mount_console))
     .add_systems(
         Update,
         (
+            bridge::operate,
             scene::travel,
             scene::announce,
             scene::shape,
             scene::change_era,
             scene::turn,
             scene::look,
+            bridge::aim,
             crawl::unroll,
             crawl::roll,
         )
@@ -141,6 +150,8 @@ fn mount_console(world: &mut World) -> Result {
     let Opening { seed, era, page } = *world.resource::<Opening>();
     let survey = Survey::new(seed);
     let console = Console::mount(&mut world.non_send_mut::<PertUiHost>(), &survey, era, page)?;
+    let bridge = Bridge::new(console.line.clone(), FontSource::none())?;
+    world.insert_non_send(bridge);
     world.insert_non_send(console);
     world.insert_resource(Displayed(survey));
     world.insert_resource(Globes::new()?);

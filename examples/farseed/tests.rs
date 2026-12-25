@@ -1,6 +1,8 @@
 use super::{
     about, atlas,
-    console::{Console, Page},
+    bridge::Bridge,
+    console::{Console, Page, Setting},
+    deck,
     galaxy::{Galaxy, Route},
     instruments::Orbit,
     market::{Credits, Good, Kind, TradeError, Trader, price},
@@ -630,4 +632,189 @@ fn every_good_is_cheap_somewhere_and_wanted_elsewhere() {
         // More than twice what local differences alone can give.
         assert!(high > 2 * low, "{}: {low} to {high}", good.label());
     }
+}
+
+#[test]
+fn a_place_in_the_picture_is_found_on_the_deck() {
+    for size in [
+        Vec2::new(1264.0, 730.0),
+        Vec2::new(500.0, 900.0),
+        Vec2::new(3000.0, 700.0),
+    ] {
+        for share in [
+            Vec2::ZERO,
+            Vec2::new(0.5, 0.5),
+            Vec2::new(0.9, 0.2),
+            Vec2::ONE,
+        ] {
+            let place = share * deck::SIZE;
+            let seen = deck::seen_at(place, size);
+            let whole = seen.cmpge(Vec2::ZERO).all() && seen.cmple(size).all();
+            assert!(whole, "{share} of the deck is at {seen} in {size}");
+            let found = deck::strike(seen, size).unwrap();
+            assert!(found.distance(place) < 0.5, "{place} was found at {found}");
+        }
+        let above = deck::strike(size * Vec2::new(0.5, 0.2), size).unwrap();
+        assert!(!deck::contains(above));
+    }
+}
+
+/// The bridge page and its deck, and where things on the deck are seen.
+fn on_the_bridge() -> (PertUiHost, Console, Bridge) {
+    let (mut host, console, _) = mounted(i64::from(Seed::HOME));
+    console.page.set(Page::Bridge).unwrap();
+    Driver::new(host.runtime_mut()).settle().unwrap();
+    let fonts = FontSource::fixed(
+        FontData::from_static(pert_ui_noto::SANS),
+        FontData::from_static(pert_ui_noto::SANS_MONO),
+    )
+    .unwrap();
+    let mut bridge = Bridge::new(console.line.clone(), fonts).unwrap();
+    bridge.agree(&console).unwrap();
+    (host, console, bridge)
+}
+
+fn seen_on_deck(host: &PertUiHost, console: &Console, bridge: &Bridge, key: &str) -> Point {
+    let deck_ui = bridge.host.runtime();
+    let id = deck_ui.find_descendant(&bridge.root, key).unwrap().unwrap();
+    let center = deck_ui.bounds(&id).unwrap().unwrap().center();
+    let view = host.runtime().bounds(&console.windscreen).unwrap().unwrap();
+    let size = Vec2::new(view.width(), view.height());
+    let seen = deck::seen_at(Vec2::new(center.x(), center.y()), size);
+    Point::new(view.x() + seen.x, view.y() + seen.y).unwrap()
+}
+
+fn click_at(host: &mut PertUiHost, at: Point) {
+    let mut driver = Driver::new(host.runtime_mut());
+    for kind in [
+        PointerKind::Move,
+        PointerKind::Press(pert_ui::PointerButton::Primary),
+        PointerKind::Release(pert_ui::PointerButton::Primary),
+    ] {
+        driver.pointer(at, kind).unwrap();
+    }
+}
+
+#[test]
+fn a_button_on_the_deck_is_pressed_through_the_windscreen() {
+    let (mut host, console, mut bridge) = on_the_bridge();
+    let at = seen_on_deck(&host, &console, &bridge, "next");
+    click_at(&mut host, at);
+    bridge.receive().unwrap();
+    bridge.agree(&console).unwrap();
+    assert_eq!(console.seed.get().unwrap(), i64::from(Seed::HOME.next()));
+
+    // The other way, from the ordinary panels to the deck.
+    console.seed.set(1234).unwrap();
+    bridge.agree(&console).unwrap();
+    assert_eq!(bridge.seed.get().unwrap(), 1234);
+}
+
+#[test]
+fn a_dial_on_the_deck_turns_the_one_it_stands_for() {
+    let (mut host, console, mut bridge) = on_the_bridge();
+    let before = console.percent(Setting::Sea).unwrap();
+    let deck_ui = bridge.host.runtime();
+    let cell = deck_ui
+        .find_descendant(&bridge.root, "Sea level")
+        .unwrap()
+        .unwrap();
+    let knob = deck_ui.find_descendant(&cell, "knob").unwrap().unwrap();
+    let center = deck_ui.bounds(&knob).unwrap().unwrap().center();
+    let view = host.runtime().bounds(&console.windscreen).unwrap().unwrap();
+    let size = Vec2::new(view.width(), view.height());
+    let seen = deck::seen_at(Vec2::new(center.x(), center.y()), size);
+    let at = Point::new(view.x() + seen.x, view.y() + seen.y).unwrap();
+
+    // Far enough up to leave the deck, which must not turn the ship.
+    let orbit = console.orbit.get().unwrap();
+    let mut driver = Driver::new(host.runtime_mut());
+    let to = at.offset(0.0, -350.0).unwrap();
+    driver.drag(at, to).unwrap();
+    bridge.receive().unwrap();
+    bridge.agree(&console).unwrap();
+    driver.settle().unwrap();
+    assert!(console.percent(Setting::Sea).unwrap() > before);
+    assert_eq!(console.orbit.get().unwrap(), orbit);
+    // Both agree afterwards.
+    bridge.agree(&console).unwrap();
+    let turned = console.percent(Setting::Sea).unwrap();
+    bridge.agree(&console).unwrap();
+    assert_eq!(console.percent(Setting::Sea).unwrap(), turned);
+}
+
+#[test]
+fn space_above_the_deck_still_orbits() {
+    let (mut host, console, mut bridge) = on_the_bridge();
+    let view = host.runtime().bounds(&console.windscreen).unwrap().unwrap();
+    let above = Point::new(view.x() + view.width() / 2.0, view.y() + 80.0).unwrap();
+    let before = console.orbit.get().unwrap();
+    let mut driver = Driver::new(host.runtime_mut());
+    // Down over the deck, which must not notice.
+    driver
+        .drag(above, above.offset(60.0, 500.0).unwrap())
+        .unwrap();
+    bridge.receive().unwrap();
+    assert_ne!(console.orbit.get().unwrap().yaw, before.yaw);
+    assert_eq!(bridge.seed.get().unwrap(), i64::from(Seed::HOME));
+}
+
+#[test]
+fn a_dial_on_the_deck_follows_a_drag_over_many_frames() {
+    let (mut host, console, mut bridge) = on_the_bridge();
+    let cell = {
+        let ui = bridge.host.runtime();
+        let cell = ui
+            .find_descendant(&bridge.root, "Sea level")
+            .unwrap()
+            .unwrap();
+        ui.find_descendant(&cell, "knob").unwrap().unwrap()
+    };
+    let center = bridge
+        .host
+        .runtime()
+        .bounds(&cell)
+        .unwrap()
+        .unwrap()
+        .center();
+    let view = host.runtime().bounds(&console.windscreen).unwrap().unwrap();
+    let seen = deck::seen_at(
+        Vec2::new(center.x(), center.y()),
+        Vec2::new(view.width(), view.height()),
+    );
+    let at = Point::new(view.x() + seen.x, view.y() + seen.y).unwrap();
+    let mut frame = |up: f32, kind| {
+        let mut driver = Driver::new(host.runtime_mut());
+        driver.pointer(at.offset(0.0, -up).unwrap(), kind).unwrap();
+        bridge.receive().unwrap();
+        bridge.agree(&console).unwrap();
+        driver.settle().unwrap();
+        console.percent(Setting::Sea).unwrap()
+    };
+    let before = frame(0.0, PointerKind::Move);
+    frame(0.0, PointerKind::Press(pert_ui::PointerButton::Primary));
+    let mut last = before;
+    for step in 1..=6 {
+        let now = frame(step as f32 * 10.0, PointerKind::Move);
+        assert!(now > last, "{now} after {last}");
+        last = now;
+    }
+    let released = PointerKind::Release(pert_ui::PointerButton::Primary);
+    assert_eq!(frame(60.0, released), last);
+    assert_eq!(frame(0.0, PointerKind::Move), last);
+}
+
+#[test]
+fn the_gauges_follow_the_ship() {
+    let (_host, console, mut bridge) = on_the_bridge();
+    let before = bridge.meters.heading.get().unwrap();
+    let orbit = console.orbit.get().unwrap();
+    console.orbit.set(orbit.turned(1.0, 0.0)).unwrap();
+    let mut trader = console.trader.get().unwrap();
+    trader.buy(Good::Grain, 10, Credits::new(1)).unwrap();
+    console.trader.set(trader).unwrap();
+    bridge.agree(&console).unwrap();
+    assert_ne!(bridge.meters.heading.get().unwrap(), before);
+    let hold = bridge.meters.hold.get().unwrap();
+    assert_eq!((hold.share, hold.text.as_str()), (0.25, "10 / 40 t"));
 }

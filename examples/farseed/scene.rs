@@ -1,7 +1,8 @@
 //! The 3D scene: the planet, its surroundings and the camera around it.
 
 use super::{
-    console::Console,
+    console::{Console, Page},
+    deck,
     instruments::Orbit,
     survey::{Dice, Seed, Stream, Survey, WorldSettings},
     terrain::{Globe, Terrain},
@@ -15,6 +16,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
+use pert_ui::WidgetId;
 use pert_ui_bevy::PertUiHost;
 use std::f32::consts::TAU;
 
@@ -154,7 +156,7 @@ pub(crate) fn spawn(
         Camera3d::default(),
         Orbits,
         Projection::from(PerspectiveProjection {
-            fov: 40_f32.to_radians(),
+            fov: deck::FIELD_OF_VIEW,
             ..default()
         }),
         // A little light on the night side.
@@ -426,18 +428,36 @@ pub(crate) fn look(
     )
     .with_scale(Vec3::splat(outline));
 
-    let ui = host.runtime();
-    let scale = ui.viewport().scale() as f32;
-    let view = ui.bounds(&console.view)?.and_then(|bounds| {
-        sub_view(
-            [bounds.x(), bounds.y(), bounds.width(), bounds.height()].map(|side| side * scale),
-            window.physical_size(),
-        )
-    });
+    let view = match console.page.get()? {
+        // Leaves the lower part to the deck, over which the planet reaches a bit.
+        Page::Bridge => picture(&host, &window, &console.windscreen, 0.72)?,
+        _ => picture(&host, &window, &console.view, 1.0)?,
+    };
     if camera.sub_camera_view != view {
         camera.sub_camera_view = view;
     }
     Ok(())
+}
+
+/// The view of a camera whose picture belongs in a component, in the upper
+/// `share` of its height.
+pub(crate) fn picture(
+    host: &PertUiHost,
+    window: &Window,
+    component: &WidgetId,
+    share: f32,
+) -> Result<Option<SubCameraView>> {
+    let ui = host.runtime();
+    let scale = ui.viewport().scale() as f32;
+    Ok(ui.bounds(component)?.and_then(|bounds| {
+        let place = [
+            bounds.x(),
+            bounds.y(),
+            bounds.width(),
+            bounds.height() * share,
+        ];
+        sub_view(place.map(|side| side * scale), window.physical_size())
+    }))
 }
 
 /// Extends the picture of the area `[x, y, width, height]` to the whole window.

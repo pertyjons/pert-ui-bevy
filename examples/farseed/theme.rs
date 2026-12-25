@@ -31,6 +31,15 @@ pub(crate) fn apply(themes: &ThemeManager, era: Era) -> Result<(), RuntimeError>
     Ok(())
 }
 
+/// The theme of `era` for panels of thin glass, with the scene behind them.
+pub(crate) fn thin(era: Era) -> Result<Theme, RuntimeError> {
+    let glass = match era {
+        Era::Survey => Color::from_srgb8(9, 17, 31, 176),
+        Era::Retro => Color::from_srgb8(0, 0, 0, 176),
+    };
+    Ok(theme(era)?.with_color(ThemeMode::Dark, ColorRole::Surface, glass))
+}
+
 /// The theme of `era`. Only its dark mode is designed.
 pub(crate) fn theme(era: Era) -> Result<Theme, RuntimeError> {
     let mut theme = Theme::default().with_palette(ThemeMode::Dark, palette(era)?);

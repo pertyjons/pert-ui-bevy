@@ -170,7 +170,7 @@ cargo clippy --all-targets
 cargo test
 cargo test host_paints_only_when_damaged    # single test, by name substring
 cargo test --example farseed                # the tests of that example
-cargo run --example farseed                 # the showcase; -- 1234 --1984 --galaxy, --market, --ship, --about
+cargo run --example farseed                 # the showcase; -- 1234 --1984 --bridge, --galaxy, --market, --ship, --about
 cargo run --example standalone              # needs a desktop session
 cargo run --example hud_3d                  # HUD, arbitration, signals and ECS
 PERT_UI_SCREENSHOT=/path/ui.png cargo run --example standalone   # save and exit

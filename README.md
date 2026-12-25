@@ -34,7 +34,7 @@ architecture and phased roadmap.
 ## Quick check
 
 ```bash
-cargo run --example farseed      # star systems from numbers: a planet, a galaxy map, a market, a ship and an about window
+cargo run --example farseed      # star systems from numbers: a planet, a bridge with panels in the scene, a galaxy map, a market, a ship and an about window
 cargo run --example standalone   # reactive desktop UI
 cargo run --example hud_3d       # transparent HUD over a 3D scene
 cargo test

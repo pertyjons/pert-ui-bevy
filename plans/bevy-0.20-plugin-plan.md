@@ -268,7 +268,11 @@ trading games, but on no names, texts or designs from one.
 - [ ] Flight view: elliptical scanner, compass, live gauges, labels that follow
       moons, and a hyperspace transition. It repaints nearly every frame, so its
       cost is to be measured once Phase 3 renders on the GPU.
-- [ ] An interactive UI on a screen in the 3D world.
+- [x] Bridge: an interactive UI on a curved, half transparent deck in the 3D
+      scene, with gauges at its ends. A second
+      `PertUiHost` is painted into a texture. A component of the first host
+      turns pointer places into places on the deck, so arbitration, capture and
+      focus stay with `pert-ui`. Tab and typed text do not reach the deck.
 
 ### Browser demos
 
