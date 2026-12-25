@@ -1,7 +1,7 @@
 [package]
 name = "pert-ui-bevy-web-demos"
 description = "Browser build of the pert-ui-bevy examples"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2024"
 rust-version = "1.101.0"
 license = "MIT OR Apache-2.0"
@@ -14,10 +14,34 @@ crate-type = ["cdylib"]
 # Not in a `wasm32` table, although the crate is empty on other targets: Bevy's
 # derive macros only look for `bevy` here.
 [dependencies]
-# Kept equal to the dev-dependency the examples are built with, plus `web`.
-bevy = { version = "0.20.1", default-features = false, features = ["2d", "3d", "web", "webgpu"] }
-pert-ui = { path = "../../../pert-ui/crates/ui", default-features = false }
-pert-ui-extras = { path = "../../../pert-ui/crates/extras", features = ["plot"] }
+# Only what the examples use. The collections `2d` and `3d`, which they are built
+# with on the desktop, make the download a good deal larger.
+bevy = { version = "0.20.1", default-features = false, features = [
+    "async_executor",
+    "bevy_asset",
+    "bevy_camera",
+    "bevy_color",
+    "bevy_core_pipeline",
+    "bevy_image",
+    "bevy_light",
+    "bevy_log",
+    "bevy_material",
+    "bevy_mesh",
+    "bevy_pbr",
+    "bevy_post_process",
+    "bevy_render",
+    "bevy_shader",
+    "bevy_window",
+    "bevy_winit",
+    "ktx2",
+    "std",
+    "tonemapping_luts",
+    "web",
+    "webgpu",
+    "zstd_rust",
+] }
+pert-ui = { git = "https://github.com/pertyjons/pert-ui", default-features = false }
+pert-ui-extras = { git = "https://github.com/pertyjons/pert-ui", features = ["plot"] }
 pert-ui-bevy = { path = "../..", default-features = false, features = ["cpu", "gpu", "present", "winit"] }
 # Opens the links in `farseed`.
 webbrowser = "1.2.8"

@@ -44,37 +44,39 @@ enum Passage {
 
 const TEXT: [Passage; 10] = [
     Passage::Title("FARSEED"),
-    Passage::Subtitle("One number, one world"),
+    Passage::Subtitle("General information"),
     Passage::Paragraph(
-        "Every number below a million is a star system. Nobody has stored them. Each is worked \
-         out from its number alone, the moment somebody looks.",
+        "This programme displays star systems. There are one million of them, numbered from \
+         zero. The particulars of each system are calculated from its number and are not \
+         stored.",
     ),
     Passage::Paragraph(
-        "The panels are the work of PERT-UI, a user interface engine written in Rust. It \
-         remembers its components from frame to frame, lays them out, shapes their text and \
-         sends every key to the right place. When nothing changes, it paints nothing.",
+        "The panels are provided by PERT-UI, a user interface library written in Rust. It is \
+         responsible for layout, text and keyboard input. Panels are redrawn only when their \
+         contents have changed.",
     ),
     Passage::Paragraph(
-        "The worlds are the work of BEVY, a game engine that is also written in Rust. It owns \
-         the window, the clock and the light on the planets.",
+        "The planets are provided by BEVY, a game engine written in Rust. It is responsible \
+         for the window, the timing and the lighting.",
     ),
     Passage::Paragraph(
-        "Between the two stands PERT-UI-BEVY, a small plugin. It carries keys and pointers one \
-         way and pictures the other, so that a dial in a panel can raise a mountain.",
+        "The two are connected by PERT-UI-BEVY, which is a plugin. It passes input in one \
+         direction and images in the other. The controls on the panels may be used to adjust \
+         the planets.",
     ),
     Passage::Paragraph(
-        "The plugin is young. The processor still paints the panels, until the graphics card \
-         takes over. Input methods and further windows have yet to be charted.",
+        "The plugin is at an early stage of development. The panels in the window are drawn \
+         by the graphics card. Input methods and additional windows are not supported at \
+         present.",
     ),
     Passage::Paragraph(
-        "This text is a PERT-UI surface of its own. It was painted once, and Bevy lets it drift \
-         away.",
+        "This text is also a PERT-UI surface. It is drawn once and is then moved by Bevy.",
     ),
     Passage::Paragraph(
-        "It is set in Michroma, Chakra Petch and Share Tech Mono, which are free under the SIL \
-         Open Font License.",
+        "The typefaces are Michroma, Chakra Petch and Share Tech Mono. They are supplied \
+         under the SIL Open Font License.",
     ),
-    Passage::Paragraph("Now turn a dial. Somewhere, a sea is rising."),
+    Passage::Paragraph("This concludes the information."),
 ];
 
 /// Pixels across the texture.

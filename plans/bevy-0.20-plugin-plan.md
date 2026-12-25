@@ -11,7 +11,7 @@ rendering — supporting both:
 2. **2D and 3D game HUD overlays** rendered over Bevy cameras.
 
 All code in this repository uses only `pert-ui`'s public APIs (initially via a
-local sibling path dependency `../pert-ui/crates/*`, later via published crate
+dependency on its Git repository, later via published crate
 versions). No Bevy types leak into `pert-ui`.
 
 ## Architectural summary

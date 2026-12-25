@@ -15,17 +15,17 @@ cargo build --release --target wasm32-unknown-unknown
 target="${CARGO_TARGET_DIR:-target}"
 
 rm -rf dist
-mkdir -p dist/licenses
+mkdir -p dist/licenses dist/fonts dist/images
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir dist/pkg \
     "$target/wasm32-unknown-unknown/release/pert_ui_bevy_web_demos.wasm"
-cp web/index.html web/app.js dist/
-# The fonts are in the module, and their license goes with every copy.
+cp web/index.html web/demo.html web/app.js dist/
+cp ../../docs/images/*.webp dist/images/
+# The demos have the fonts in the module; these are for the front page. Their license
+# goes with every copy.
+cp ../../examples/assets/fonts/*.ttf dist/fonts/
 cp ../../examples/assets/fonts/OFL-*.txt dist/licenses/
 
 module=dist/pkg/pert_ui_bevy_web_demos_bg.wasm
-if command -v wasm-opt >/dev/null 2>&1; then
-    wasm-opt -Os --all-features "$module" -o "$module.opt"
-    mv "$module.opt" "$module"
-fi
+# No `wasm-opt`: it makes the file smaller, but the compressed download larger.
 echo "Built dist/ ($(($(wc -c < "$module") / 1024)) KiB wasm, $(($(gzip -c "$module" | wc -c) / 1024)) KiB gzipped)."
 echo "Serve it: python3 -m http.server --bind 127.0.0.1 -d apps/web-demos/dist 8080"

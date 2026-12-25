@@ -1,7 +1,7 @@
 [package]
 name = "pert-ui-bevy"
 description = "2D Bevy 0.20 host and rendering plugin for pert-ui"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2024"
 rust-version = "1.101.0"
 license = "MIT OR Apache-2.0"
@@ -34,8 +34,8 @@ wayland = ["bevy_winit?/wayland", "winit?/wayland", "winit?/wayland-dlopen", "wi
 x11 = ["bevy_winit?/x11", "winit?/x11"]
 
 [dependencies]
-pert-ui = { path = "../pert-ui/crates/ui", default-features = false }
-pert-ui-scene = { path = "../pert-ui/crates/scene" }
+pert-ui = { git = "https://github.com/pertyjons/pert-ui", default-features = false }
+pert-ui-scene = { git = "https://github.com/pertyjons/pert-ui" }
 thiserror = "2.0.24"
 
 bevy_app = { version = "0.20.1", default-features = false }
@@ -53,7 +53,7 @@ winit = { version = "0.30.13", default-features = false, optional = true }
 
 # The platforms that `pert-ui-wgpu` has a backend for, repeated in `src/gpu.rs`.
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", target_arch = "wasm32"))'.dependencies]
-pert-ui-wgpu = { path = "../pert-ui/crates/wgpu", default-features = false, features = ["wgpu30"], optional = true }
+pert-ui-wgpu = { git = "https://github.com/pertyjons/pert-ui", default-features = false, features = ["wgpu30"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.7.0", default-features = false, optional = true }
@@ -71,7 +71,7 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 
 [dev-dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["2d", "3d"] }
-pert-ui-extras = { path = "../pert-ui/crates/extras", features = ["plot"] }
+pert-ui-extras = { git = "https://github.com/pertyjons/pert-ui", features = ["plot"] }
 # Opens the links in `farseed`.
 webbrowser = "1.2.8"
 

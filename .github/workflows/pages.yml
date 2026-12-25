@@ -1,0 +1,76 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the page and the demos
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --target wasm32-unknown-unknown
+      - name: Read wasm-bindgen version
+        id: bindgen
+        run: |
+          version="$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' apps/web-demos/Cargo.toml)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        id: cache-bindgen
+        with:
+          path: ~/.local/wasm-bindgen
+          key: linux-wasm-bindgen-${{ steps.bindgen.outputs.version }}
+      - name: Install wasm-bindgen-cli
+        if: steps.cache-bindgen.outputs.cache-hit != 'true'
+        run: cargo install --locked --root ~/.local/wasm-bindgen wasm-bindgen-cli --version "${{ steps.bindgen.outputs.version }}"
+      - name: Add wasm-bindgen to PATH
+        run: echo "$HOME/.local/wasm-bindgen/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            apps/web-demos/target/
+          # A cache is never overwritten, so each run saves its own.
+          key: linux-pages-${{ hashFiles('rust-toolchain.toml', 'apps/web-demos/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            linux-pages-${{ hashFiles('rust-toolchain.toml', 'apps/web-demos/Cargo.lock') }}-
+            linux-pages-
+      - name: Build static site
+        run: ./apps/web-demos/build.sh
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: apps/web-demos/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

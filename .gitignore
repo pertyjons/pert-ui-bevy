@@ -2,6 +2,8 @@
 /apps/web-demos/target
 /apps/web-demos/dist
 Cargo.lock
+# The page is built from it in CI.
+!/apps/web-demos/Cargo.lock
 *.swp
 *~
 .DS_Store

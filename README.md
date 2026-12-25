@@ -7,6 +7,16 @@ layout, text shaping and rasterization, focus, keyboard routing, widgets)
 through `pert_ui::host::HostIntegration`, while Bevy owns windows, the event
 loop, and presentation.
 
+**[Try the demos in a browser](https://pertyjons.github.io/pert-ui-bevy/)** with WebGPU:
+[Farseed](https://pertyjons.github.io/pert-ui-bevy/demo.html?demo=farseed) and
+[the cube](https://pertyjons.github.io/pert-ui-bevy/demo.html?demo=cube).
+
+| Farseed: star systems from numbers | Flight, with live instruments |
+|---|---|
+| ![A ringed planet between panels with charts and dials](docs/images/farseed-planet.webp) | ![A planet ahead, above gauges, a scanner and a compass](docs/images/farseed-flight.webp) |
+| **The bridge: a curved deck in the 3D scene** | **The cube: panels on the sides of what they edit** |
+| ![An instrument deck in front of a planet](docs/images/farseed-bridge.webp) | ![A glowing blue cube with sliders on its side](docs/images/cube.webp) |
+
 ## Status
 
 **Early prototype.** The UI is drawn on the GPU by `pert-ui-wgpu`, or on the CPU
@@ -14,8 +24,8 @@ when the GPU lacks something. Windows and macOS are untested. It covers the prim
 [plans/bevy-0.20-plugin-plan.md](plans/bevy-0.20-plugin-plan.md) for the full
 architecture and phased roadmap.
 
-- Current repository layout expects a sibling checkout of `pert-ui` at
-  `../pert-ui` until `pert-ui` is published.
+- `pert-ui` is taken from the `main` branch of
+  [its repository](https://github.com/pertyjons/pert-ui) until it is published.
 - **Browsers need WebGPU.** Enable Bevy's `webgpu` feature. WebGL 2 is not
   supported: it lacks the storage buffers that `pert-ui-wgpu` uses.
 - Targets **Bevy 0.20** (`0.20.1`) and Rust `1.101.0` (Edition 2024).

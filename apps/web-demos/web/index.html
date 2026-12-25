@@ -3,39 +3,158 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>pert-ui-bevy demos</title>
+    <title>pert-ui-bevy: general information</title>
+    <meta name="description" content="General information about pert-ui-bevy, a plugin that displays pert-ui interfaces in Bevy 0.20. Two demonstrations are available." />
     <link rel="icon" href="data:," />
     <style>
-      html, body { height: 100%; margin: 0; }
-      body { display: flex; flex-direction: column; background: #16181d; color: #e6e8ec; font: 14px system-ui, sans-serif; }
-      nav { display: flex; gap: 1rem; padding: 0.6rem 1rem; }
-      nav a { color: #9aa3b2; text-decoration: none; }
-      nav a[aria-current] { color: inherit; font-weight: 600; }
-      #status { margin-left: auto; }
-      #unsupported { max-width: 40rem; margin: 15vh auto; padding: 0 1rem; line-height: 1.5; }
-      [hidden] { display: none !important; }
-      #stage { flex: 1; min-height: 0; overflow: hidden; }
-      canvas { display: block; outline: none; }
+      @font-face { font-family: "Michroma"; src: url("fonts/Michroma-Regular.ttf"); font-display: swap; }
+      @font-face { font-family: "Chakra Petch"; src: url("fonts/ChakraPetch-Medium.ttf"); font-display: swap; }
+      @font-face { font-family: "Share Tech Mono"; src: url("fonts/ShareTechMono-Regular.ttf"); font-display: swap; }
+      :root { --space: #03050c; --panel: #0d1626; --edge: #2c4a75; --text: #dfe7f3; --muted: #9db0cb; --amber: #ffae4a; --cyan: #5fd2ee; --cut: 18px; }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--space); color: var(--text); font: 17px/1.6 "Chakra Petch", system-ui, sans-serif; }
+      main, footer { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+      a { color: var(--cyan); }
+      a:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+      h1, h2 { font-family: "Michroma", sans-serif; font-weight: 400; line-height: 1.25; text-wrap: balance; }
+      h1 { color: var(--amber); font-size: clamp(1.6rem, 5vw, 3rem); margin: 0 0 16px; }
+      h2 { font-size: 1.35rem; margin: 0 0 12px; }
+      h3 { font-size: 1.05rem; margin: 0 0 4px; }
+      p { max-width: 66ch; margin: 0 0 16px; }
+      code, pre { font-family: "Share Tech Mono", monospace; }
+      nav { display: flex; flex-wrap: wrap; gap: 4px 22px; max-width: 1120px; margin: 0 auto; padding: 16px 20px; }
+      nav a { color: var(--muted); text-decoration: none; }
+      nav a:hover { color: var(--text); }
+      nav a:first-child { margin-right: auto; color: var(--amber); }
+      header { padding: 56px 0 40px; }
+      header p { font-size: 1.15rem; }
+      section { padding: 40px 0; }
+      .buttons { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 12px; }
+      .button { padding: 12px 22px; background: #22395c; color: var(--text); text-decoration: none; clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%); }
+      .button:hover { background: #2f4f80; }
+      .button.main { background: var(--amber); color: #1b1000; }
+      .button.main:hover { background: #ffc277; }
+      .note { color: var(--muted); font-size: 0.95rem; }
+      img { display: block; width: 100%; height: auto; }
+      figure { margin: 0; background: var(--panel); border: 1px solid var(--edge); }
+      figcaption { padding: 10px 14px; color: var(--muted); font-size: 0.95rem; }
+      .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; margin-top: 16px; }
+      .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 24px 32px; margin-top: 8px; }
+      .facts p { color: var(--muted); margin: 0; }
+      pre { overflow-x: auto; margin: 0 0 16px; padding: 16px 18px; background: var(--panel); border: 1px solid var(--edge); line-height: 1.5; }
+      footer { padding-top: 24px; padding-bottom: 48px; color: var(--muted); font-size: 0.95rem; }
     </style>
   </head>
   <body>
-    <nav>
-      <a href="?demo=farseed">Farseed</a>
-      <a href="?demo=cube">Cube</a>
-      <span id="status" role="status">Loading…</span>
+    <nav aria-label="Site">
+      <a href="./">pert-ui-bevy</a>
+      <a href="demo.html?demo=farseed">Farseed</a>
+      <a href="demo.html?demo=cube">Cube</a>
+      <a href="https://pertyjons.github.io/pert-ui/">pert-ui</a>
+      <a href="https://bevy.org/">Bevy</a>
+      <a href="https://github.com/pertyjons/pert-ui-bevy">GitHub</a>
     </nav>
-    <main id="stage"><canvas id="demo" aria-label="pert-ui-bevy demo"></canvas></main>
-    <section id="unsupported" role="alert" hidden>
-      <h1>These demos need WebGPU</h1>
-      <p>
-        This browser offers no WebGPU, or no graphics adapter for it. There is no
-        WebGL 2 version.
-      </p>
-      <p>
-        Try the latest version of your browser, and check that hardware
-        acceleration is on. The page must be opened over HTTPS or from localhost.
-      </p>
-    </section>
-    <script type="module" src="./app.js"></script>
+    <main>
+      <header>
+        <h1>pert-ui-bevy</h1>
+        <p>
+          This is a plugin for <a href="https://bevy.org/">Bevy</a> 0.20. It allows user
+          interfaces made with <a href="https://pertyjons.github.io/pert-ui/">pert-ui</a> to be
+          displayed in Bevy applications. Two demonstrations are available.
+        </p>
+        <div class="buttons">
+          <a class="button main" href="demo.html?demo=farseed">Open Farseed</a>
+          <a class="button main" href="demo.html?demo=cube">Open the cube</a>
+          <a class="button" href="https://github.com/pertyjons/pert-ui-bevy">Source on GitHub</a>
+        </div>
+        <p class="note">
+          A browser with WebGPU and a mouse are required. Approximately 10 MB will be downloaded.
+        </p>
+      </header>
+
+      <section aria-labelledby="farseed">
+        <h2 id="farseed">Farseed</h2>
+        <p>
+          This programme displays star systems. There are one million of them, numbered from
+          zero. The particulars of each system are calculated from its number. The panels are
+          provided by pert-ui and the planets by Bevy.
+        </p>
+        <figure>
+          <a href="demo.html?demo=farseed"><img src="images/farseed-planet.webp" width="1280" height="800" alt="Farseed: a ringed planet between panels with a star chart, a system record and dials that shape the planet" /></a>
+          <figcaption>The planet page. The dials adjust the planet.</figcaption>
+        </figure>
+        <div class="shots">
+          <figure>
+            <img loading="lazy" src="images/farseed-flight.webp" width="1280" height="800" alt="The flight view, with gauges, an elliptical scanner, a compass and a desert planet ahead" />
+            <figcaption>The flight page. The instruments show the position and speed of the ship.</figcaption>
+          </figure>
+          <figure>
+            <img loading="lazy" src="images/farseed-bridge.webp" width="1280" height="800" alt="The bridge, with a curved instrument deck in front of the planet" />
+            <figcaption>The bridge page. The controls are situated in the scene.</figcaption>
+          </figure>
+          <figure>
+            <img loading="lazy" src="images/farseed-galaxy.webp" width="1280" height="800" alt="A map of a spiral galaxy with a search field and a course" />
+            <figcaption>The galaxy page. A destination may be selected here.</figcaption>
+          </figure>
+          <figure>
+            <img loading="lazy" src="images/farseed-market.webp" width="1280" height="800" alt="A market with a grouped table of goods, trend lines and a price chart" />
+            <figcaption>The market page. Goods are listed with their prices.</figcaption>
+          </figure>
+          <figure>
+            <img loading="lazy" src="images/farseed-1984.webp" width="1280" height="800" alt="The flight view in black and white, with a planet of lines" />
+            <figcaption>The flight page in black and white.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section aria-labelledby="cube">
+        <h2 id="cube">The cube</h2>
+        <p>
+          This programme displays a cube. There is a panel on each of its four sides. The
+          controls on the panels may be used to adjust the cube.
+        </p>
+        <div class="shots">
+          <figure>
+            <a href="demo.html?demo=cube"><img loading="lazy" src="images/cube.webp" width="1280" height="720" alt="A glowing blue cube with sliders for metal, shine and glass on its side, and a frame rate gauge in the corner" /></a>
+            <figcaption>The cube in blue.</figcaption>
+          </figure>
+          <figure>
+            <a href="demo.html?demo=cube"><img loading="lazy" src="images/cube-gold.webp" width="1280" height="720" alt="The cube in gold, twisted and swirled, with sliders for its shape on the bent side" /></a>
+            <figcaption>The cube in gold. Its shape has been adjusted. The panels use the same colour.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section aria-labelledby="plugin">
+        <h2 id="plugin">Functions of the plugin</h2>
+        <div class="facts">
+          <div><h3>Drawing</h3><p>The interface is drawn by the graphics card. The processor is used where the graphics card is not suitable.</p></div>
+          <div><h3>Redrawing</h3><p>The interface is redrawn only when its contents have changed.</p></div>
+          <div><h3>Input</h3><p>Each click is assigned either to the interface or to the application. The application is informed which.</p></div>
+          <div><h3>Placement</h3><p>The interface may be placed over the scene or on objects within it.</p></div>
+        </div>
+      </section>
+
+      <section aria-labelledby="start">
+        <h2 id="start">Use on a desktop computer</h2>
+        <p>Rust is required. The following commands should be entered.</p>
+        <pre><code>git clone https://github.com/pertyjons/pert-ui-bevy
+cd pert-ui-bevy
+cargo run --example farseed
+cargo run --example cube</code></pre>
+        <p>
+          The plugin is at an early stage of development and has not been published on
+          crates.io. One window is supported. Input methods for languages such as Japanese and
+          Chinese are not supported at present. The plugin has not been tested on Windows or
+          macOS.
+        </p>
+      </section>
+    </main>
+    <footer>
+      The plugin is supplied under the MIT licence or the Apache 2.0 licence. The typefaces are Michroma,
+      Chakra Petch and Share Tech Mono. They are supplied under the
+      <a href="licenses/OFL-Michroma.txt">SIL Open Font License</a>. This concludes the
+      information.
+    </footer>
   </body>
 </html>

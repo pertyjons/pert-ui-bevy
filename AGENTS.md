@@ -21,18 +21,21 @@ Read the governing document before changing an area:
 | Systems, schedules, plugin wiring, assets, render world, waking | [docs/bevy-best-practices.md](docs/bevy-best-practices.md) |
 | Architecture, verified Bevy/`pert-ui` constraints, roadmap | [plans/bevy-0.20-plugin-plan.md](plans/bevy-0.20-plugin-plan.md) |
 | Plan index and status | [plans/README.md](plans/README.md) |
-| `pert-ui` host contract and engine rules | `../pert-ui/AGENTS.md`, which routes to its own docs |
+| `pert-ui` host contract and engine rules | `AGENTS.md` in the `pert-ui` repository, which routes to its own docs |
 
-## The pert-ui sibling checkout
+## The pert-ui repository
 
-The build uses path dependencies on `../pert-ui/crates/{ui,scene}`, plus
-`crates/extras` for the examples. That is a separate repository with its own rules:
+The build takes `pert-ui` from `main` of <https://github.com/pertyjons/pert-ui>, at the
+commit in `Cargo.lock`. That is a separate repository with its own rules, usually
+checked out at `../pert-ui`, which the build does not read:
 
 - Work here does not authorize changes there. If a capability is missing,
   verify that in its code, then report it.
 - Use only its public API, and never introduce Bevy types into it.
-- An unexplained build break may come from the sibling's current state; check
-  its Git status before working around it here.
+- Move to its latest commit with `cargo update pert-ui`, here and in `apps/web-demos`.
+  The page is built from the commit in `apps/web-demos/Cargo.lock`.
+- To try changes there that are not pushed, add a `[patch]` for its URL with paths to
+  `../pert-ui/crates/*`, and never commit it.
 
 ## Architecture
 
@@ -100,7 +103,7 @@ deliberately not supported, so report it as an error and add no workaround.
 
 ## Rust and data rules
 
-These follow `../pert-ui/AGENTS.md`, adapted to this crate.
+These follow `AGENTS.md` of `pert-ui`, adapted to this crate.
 
 - **Newtypes:** give domain quantities and identities validated types with
   private fields and invariants, not bare integers, floats or tuples. Reuse
@@ -170,7 +173,7 @@ These follow `../pert-ui/AGENTS.md`, adapted to this crate.
 
 ## Verification
 
-There is no CI or gate script here; run these directly:
+There is no gate script here, and CI only publishes the web page; run these directly:
 
 ```bash
 cargo fmt --check
@@ -211,7 +214,8 @@ apps/web-demos/build.sh    # needs the wasm-bindgen command
 
 On Linux `winit` needs `wayland` or `x11` as well. The `--lib` run matters: the `bevy` dev-dependency enables extra features in the
 other builds, which can hide a missing one. The plugin-level test needs `cpu`, so `--no-default-features` silently skips it.
-`Cargo.lock` is gitignored, so dependency resolution can differ between machines.
+`Cargo.lock` is gitignored, so dependency resolution can differ between machines. Only
+`apps/web-demos/Cargo.lock` is committed, since CI builds the page from it.
 `.cargo/config.toml` makes `cargo update` skip versions younger than the
 configured age; do not override that without asking the user.
 
