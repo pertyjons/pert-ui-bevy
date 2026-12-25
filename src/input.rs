@@ -11,17 +11,47 @@ use pert_ui::CursorIcon;
 /// systems running in `Update` can ignore events already claimed by `pert-ui`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Resource)]
 pub struct PertUiInputState {
-    /// Whether `pert-ui` handled pointer input on the latest frame or holds
-    /// an active pointer interaction.
-    pub wants_pointer: bool,
+    /// Whether `pert-ui` handled pointer input on the latest frame.
+    pub(crate) wants_pointer: bool,
     /// Whether `pert-ui` currently claims keyboard input (focused control or
     /// handled key dispatch).
-    pub wants_keyboard: bool,
+    pub(crate) wants_keyboard: bool,
     /// Whether a `pert-ui` text editor currently has an active text-input
     /// session (IME / text entry).
-    pub text_input_active: bool,
+    pub(crate) text_input_active: bool,
     /// Latest cursor icon resolved by `pert-ui`.
-    pub cursor_icon: CursorIcon,
+    pub(crate) cursor_icon: CursorIcon,
+}
+
+impl PertUiInputState {
+    /// Whether `pert-ui` handled pointer input during the latest
+    /// [`crate::PertUiSystems::Input`] run.
+    ///
+    /// A visible panel without a click handler does not count as handling
+    /// input, so `false` does not prove that the pointer is outside the UI.
+    #[must_use]
+    pub const fn wants_pointer(&self) -> bool {
+        self.wants_pointer
+    }
+
+    /// Whether `pert-ui` currently claims keyboard input (focused control or
+    /// handled key dispatch).
+    #[must_use]
+    pub const fn wants_keyboard(&self) -> bool {
+        self.wants_keyboard
+    }
+
+    /// Whether a `pert-ui` text editor has an active text-input session.
+    #[must_use]
+    pub const fn text_input_active(&self) -> bool {
+        self.text_input_active
+    }
+
+    /// Latest cursor icon resolved by `pert-ui`.
+    #[must_use]
+    pub const fn cursor_icon(&self) -> CursorIcon {
+        self.cursor_icon
+    }
 }
 
 /// Maps a [`pert_ui::CursorIcon`] to Bevy's [`SystemCursorIcon`].
@@ -63,7 +93,7 @@ pub(crate) mod winit_bridge {
 
     /// Converts winit modifier flags to `pert-ui`'s [`Modifiers`].
     #[must_use]
-    pub fn modifiers(state: ModifiersState) -> Modifiers {
+    pub(crate) fn modifiers(state: ModifiersState) -> Modifiers {
         Modifiers {
             shift: state.shift_key(),
             control: state.control_key(),
@@ -74,7 +104,7 @@ pub(crate) mod winit_bridge {
 
     /// Converts a winit [`MouseButton`] to [`PointerButton`].
     #[must_use]
-    pub fn mouse_button(button: MouseButton) -> PointerButton {
+    pub(crate) fn mouse_button(button: MouseButton) -> PointerButton {
         match button {
             MouseButton::Left => PointerButton::Primary,
             MouseButton::Right => PointerButton::Secondary,
@@ -87,7 +117,7 @@ pub(crate) mod winit_bridge {
 
     /// Translates a winit [`PhysicalKey`] into `pert-ui`'s physical [`KeyCode`].
     #[must_use]
-    pub fn physical_key(key: PhysicalKey) -> KeyCode {
+    pub(crate) fn physical_key(key: PhysicalKey) -> KeyCode {
         match key {
             PhysicalKey::Code(code) => match code {
                 NativeKey::KeyA => KeyCode::KeyA,
@@ -187,7 +217,7 @@ pub(crate) mod winit_bridge {
 
     /// Extracts a portable logical [`CommandKey`] from a winit logical [`Key`].
     #[must_use]
-    pub fn logical_key(key: &Key) -> Option<CommandKey> {
+    pub(crate) fn logical_key(key: &Key) -> Option<CommandKey> {
         match key {
             Key::Character(text) => {
                 let mut chars = text.chars();

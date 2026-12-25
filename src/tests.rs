@@ -1,10 +1,14 @@
 use crate::{BackgroundPolicy, PertUiHost, map_cursor_icon};
 #[cfg(feature = "cpu")]
-use crate::{PertUiConfig, PertUiDiagnostics, PertUiLatestFrame, PertUiPlugin, PertUiTexture};
+use crate::{
+    PertUiConfig, PertUiDiagnostics, PertUiLatestFrame, PertUiPlugin, PertUiSystems, PertUiTexture,
+};
 #[cfg(feature = "cpu")]
-use bevy_app::{App, AppExit};
+use bevy_app::{App, AppExit, PostUpdate};
 #[cfg(feature = "cpu")]
-use bevy_asset::Assets;
+use bevy_asset::{AssetEventSystems, Assets};
+#[cfg(feature = "cpu")]
+use bevy_ecs::schedule::{IntoScheduleConfigs, Schedules};
 #[cfg(feature = "cpu")]
 use bevy_image::Image;
 #[cfg(feature = "cpu")]
@@ -43,7 +47,7 @@ fn noto_fonts() -> FontSource {
 
 #[test]
 fn host_paints_only_when_damaged_and_tracks_revision() {
-    let mut host = PertUiHost::new(FontSource::none(), BackgroundPolicy::Theme);
+    let mut host = PertUiHost::new(FontSource::none());
     assert!(host.sync_viewport(320, 200, 2.0).unwrap());
     assert!(!host.sync_viewport(320, 200, 2.0).unwrap());
 
@@ -54,7 +58,7 @@ fn host_paints_only_when_damaged_and_tracks_revision() {
         .tick_at(Duration::from_millis(16))
         .unwrap()
         .expect("initial tick paints a frame");
-    assert_eq!(first.revision(), 1);
+    assert_eq!(first.revision().get(), 1);
     assert_eq!(
         (first.extent().width(), first.extent().height()),
         (320, 200)
@@ -63,7 +67,7 @@ fn host_paints_only_when_damaged_and_tracks_revision() {
     // A settled scene must not re-paint or bump revision.
     let second = host.tick_at(Duration::from_millis(32)).unwrap();
     assert!(second.is_none());
-    assert_eq!(host.revision(), 1);
+    assert_eq!(host.revision().get(), 1);
 
     // Resizing the viewport invalidates presentation and bumps revision.
     assert!(host.sync_viewport(640, 400, 2.0).unwrap());
@@ -71,7 +75,7 @@ fn host_paints_only_when_damaged_and_tracks_revision() {
         .tick_at(Duration::from_millis(48))
         .unwrap()
         .expect("resize triggers a fresh paint");
-    assert_eq!(third.revision(), 2);
+    assert_eq!(third.revision().get(), 2);
     assert_eq!(
         (third.extent().width(), third.extent().height()),
         (640, 400)
@@ -83,7 +87,9 @@ fn host_paints_only_when_damaged_and_tracks_revision() {
 
 #[test]
 fn transparent_background_policy_clears_root_alpha_to_zero() {
-    let mut host = PertUiHost::new(FontSource::none(), BackgroundPolicy::Transparent);
+    let mut host = PertUiHost::new(FontSource::none());
+    host.apply_background(BackgroundPolicy::Transparent)
+        .unwrap();
     host.sync_viewport(64, 64, 1.0).unwrap();
     let frame = host
         .tick_at(Duration::ZERO)
@@ -154,15 +160,20 @@ fn plugin_runs_headless_bevy_app_and_uploads_srgb_texture() {
     app.update();
 
     let diagnostics = app.world().resource::<PertUiDiagnostics>();
-    assert_eq!(diagnostics.error_count, 0, "{:?}", diagnostics.last_error);
+    assert_eq!(
+        diagnostics.error_count(),
+        0,
+        "{:?}",
+        diagnostics.last_error()
+    );
 
     let latest = app.world().resource::<PertUiLatestFrame>();
-    let frame = latest.frame.as_ref().expect("first update painted a frame");
-    assert_eq!(frame.revision(), 1);
+    let frame = latest.frame().expect("first update painted a frame");
+    assert_eq!(frame.revision().get(), 1);
 
     let texture = app.world().resource::<PertUiTexture>();
-    assert_eq!(texture.uploaded_revision, 1);
-    let handle = texture.image.as_ref().expect("CPU texture was created");
+    assert_eq!(texture.uploaded_revision().get(), 1);
+    let handle = texture.image().expect("CPU texture was created");
     let images = app.world().resource::<Assets<Image>>();
     let image = images.get(handle).expect("Image asset exists");
     assert_eq!(image.texture_descriptor.size.width, 160);
@@ -175,10 +186,46 @@ fn plugin_runs_headless_bevy_app_and_uploads_srgb_texture() {
 
     // A second update with no changes keeps revision and avoids re-uploading.
     app.update();
-    assert_eq!(app.world().resource::<PertUiTexture>().uploaded_revision, 1);
+    assert_eq!(
+        app.world()
+            .resource::<PertUiTexture>()
+            .uploaded_revision()
+            .get(),
+        1
+    );
 
     // Sending AppExit cleanly shuts down the pert-ui runtime.
     app.world_mut().write_message(AppExit::Success);
     app.update();
     assert!(app.world().non_send::<PertUiHost>().is_shut_down());
+}
+
+#[test]
+fn background_change_after_shutdown_is_reported() {
+    let mut host = PertUiHost::new(FontSource::none());
+    assert!(host.shutdown().is_empty());
+    assert!(
+        host.apply_background(BackgroundPolicy::Transparent)
+            .is_err()
+    );
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn render_set_is_ordered_before_asset_events() {
+    let mut app = App::new();
+    app.add_plugins(PertUiPlugin::with_config(
+        PertUiConfig::new().with_font_source(FontSource::none()),
+    ));
+    // Demanding the opposite order must produce a cycle. This checks the
+    // constraint itself; without it, systems can still happen to run in the
+    // right order.
+    app.configure_sets(PostUpdate, AssetEventSystems.before(PertUiSystems::Render));
+
+    let mut schedule = app
+        .world_mut()
+        .resource_mut::<Schedules>()
+        .remove(PostUpdate)
+        .expect("the plugin adds PostUpdate systems");
+    assert!(schedule.initialize(app.world_mut()).is_err());
 }

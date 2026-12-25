@@ -1,6 +1,6 @@
 //! Main-thread (`!Send`) host owning [`pert_ui::Runtime`].
 
-use crate::{BackgroundPolicy, PertUiBevyError, PertUiFrame};
+use crate::{BackgroundPolicy, FrameRevision, PertUiBevyError, PertUiFrame};
 use pert_ui::{
     Color, ColorRole, DrawError, Element, PhysicalExtent, Runtime, ThemeMode, Viewport, WidgetId,
     host::{HostIntegration, PresentationStatus, WindowError},
@@ -18,6 +18,12 @@ use std::{
 /// infinite loop.
 pub const MAX_SETTLE_FLUSHES: usize = 8;
 
+/// Transparent black, validated at compile time.
+const TRANSPARENT: Color = match Color::from_linear(0.0, 0.0, 0.0, 0.0) {
+    Ok(color) => color,
+    Err(_) => panic!("zero is a valid value for every color channel"),
+};
+
 /// Main-thread Bevy `NonSend` host around a [`pert_ui::Runtime`].
 ///
 /// `Runtime` is deliberately `!Send` (`Rc`/`RefCell`). Insert or access
@@ -28,8 +34,8 @@ pub struct PertUiHost {
     background: BackgroundPolicy,
     started_at: Instant,
     last_elapsed: Duration,
-    last_viewport: Option<(u32, u32, u32)>,
-    revision: u64,
+    last_viewport: Option<Viewport>,
+    revision: FrameRevision,
     latest_frame: Option<PertUiFrame>,
     shutdown_errors: Vec<pert_ui::RuntimeError>,
     shut_down: bool,
@@ -49,30 +55,47 @@ impl std::fmt::Debug for PertUiHost {
 
 impl PertUiHost {
     /// Creates a host owning a new [`Runtime`] configured with `font_source`
-    /// and `background`.
+    /// and the opaque theme background ([`BackgroundPolicy::Theme`]).
+    ///
+    /// Call [`Self::apply_background`] to make the background transparent.
     #[must_use]
-    pub fn new(font_source: pert_ui::FontSource, background: BackgroundPolicy) -> Self {
-        let runtime = Runtime::with_fonts(font_source);
-        if background == BackgroundPolicy::Transparent
-            && let Ok(transparent) = Color::from_linear(0.0, 0.0, 0.0, 0.0)
-            && let Ok(theme) = runtime.theme().theme()
-        {
-            let theme = theme
-                .with_color(ThemeMode::Dark, ColorRole::Background, transparent)
-                .with_color(ThemeMode::Light, ColorRole::Background, transparent);
-            let _ = runtime.theme().set_theme(theme);
-        }
+    pub fn new(font_source: pert_ui::FontSource) -> Self {
         Self {
-            runtime,
-            background,
+            runtime: Runtime::with_fonts(font_source),
+            background: BackgroundPolicy::Theme,
             started_at: Instant::now(),
             last_elapsed: Duration::ZERO,
             last_viewport: None,
-            revision: 0,
+            revision: FrameRevision::default(),
             latest_frame: None,
             shutdown_errors: Vec::new(),
             shut_down: false,
         }
+    }
+
+    /// Applies `background` to the active theme.
+    ///
+    /// [`BackgroundPolicy::Transparent`] replaces the background color of both
+    /// theme modes. [`BackgroundPolicy::Theme`] leaves the active theme as it
+    /// is and does not restore a background replaced earlier.
+    ///
+    /// # Errors
+    /// Returns [`PertUiBevyError::Runtime`] if the theme cannot be read or
+    /// replaced, for example after shutdown. The background is then unchanged.
+    pub fn apply_background(
+        &mut self,
+        background: BackgroundPolicy,
+    ) -> Result<(), PertUiBevyError> {
+        if background == BackgroundPolicy::Transparent {
+            let themes = self.runtime.theme();
+            let theme = themes
+                .theme()?
+                .with_color(ThemeMode::Dark, ColorRole::Background, TRANSPARENT)
+                .with_color(ThemeMode::Light, ColorRole::Background, TRANSPARENT);
+            themes.set_theme(theme)?;
+        }
+        self.background = background;
+        Ok(())
     }
 
     /// Borrows the underlying `pert-ui` runtime.
@@ -122,16 +145,14 @@ impl PertUiHost {
             }
             return Ok(false);
         }
-        let scale_key = (scale_factor as f32).to_bits();
-        let next_key = (physical_width, physical_height, scale_key);
-        if self.last_viewport == Some(next_key) {
-            return Ok(false);
-        }
         let extent = PhysicalExtent::new(physical_width, physical_height);
         let viewport = Viewport::from_physical(extent, scale_factor)?;
+        if self.last_viewport == Some(viewport) {
+            return Ok(false);
+        }
         self.runtime.set_window_visible(true)?;
         self.runtime.set_viewport(viewport)?;
-        self.last_viewport = Some(next_key);
+        self.last_viewport = Some(viewport);
         Ok(true)
     }
 
@@ -175,7 +196,7 @@ impl PertUiHost {
         for _ in 0..MAX_SETTLE_FLUSHES {
             match self.runtime.paint() {
                 Ok(scene) => {
-                    self.revision = self.revision.wrapping_add(1);
+                    self.revision = self.revision.next();
                     let extent = scene.viewport().frame_extent();
                     let frame = PertUiFrame::new(self.revision, Arc::new(scene), extent);
                     self.latest_frame = Some(frame.clone());
@@ -204,9 +225,10 @@ impl PertUiHost {
         self.runtime.application_deadline()
     }
 
-    /// Current revision counter (0 before the first painted frame).
+    /// Revision of the latest painted frame ([`FrameRevision::default`] before
+    /// the first one).
     #[must_use]
-    pub const fn revision(&self) -> u64 {
+    pub const fn revision(&self) -> FrameRevision {
         self.revision
     }
 
@@ -239,7 +261,7 @@ impl PertUiHost {
             return Ok(());
         }
         for request in self.runtime.take_presentation_requests()? {
-            let _ = request.complete(PresentationStatus::Failed(WindowError::Cancelled));
+            request.complete(PresentationStatus::Failed(WindowError::Cancelled))?;
         }
         Ok(())
     }
@@ -248,9 +270,9 @@ impl PertUiHost {
 impl Drop for PertUiHost {
     fn drop(&mut self) {
         if !self.shut_down {
-            self.runtime.shutdown();
-            let _ = self.runtime.take_shutdown_errors();
-            self.shut_down = true;
+            for error in self.shutdown() {
+                bevy_log::error!("pert-ui-bevy shutdown error: {error}");
+            }
         }
     }
 }

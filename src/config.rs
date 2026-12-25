@@ -17,10 +17,10 @@ pub enum BackgroundPolicy {
 /// Configuration for [`crate::PertUiPlugin`].
 #[must_use = "pass `PertUiConfig` to `PertUiPlugin::with_config`"]
 pub struct PertUiConfig {
-    font_source: FontSource,
-    background: BackgroundPolicy,
-    sync_cursor_icon: bool,
-    enable_cpu_texture: bool,
+    pub(crate) font_source: FontSource,
+    pub(crate) background: BackgroundPolicy,
+    pub(crate) sync_cursor_icon: bool,
+    pub(crate) enable_cpu_texture: bool,
 }
 
 impl std::fmt::Debug for PertUiConfig {
@@ -98,14 +98,5 @@ impl PertUiConfig {
     #[must_use]
     pub const fn cpu_texture_enabled(&self) -> bool {
         self.enable_cpu_texture
-    }
-
-    pub(crate) fn into_parts(self) -> (FontSource, BackgroundPolicy, bool, bool) {
-        (
-            self.font_source,
-            self.background,
-            self.sync_cursor_icon,
-            self.enable_cpu_texture,
-        )
     }
 }

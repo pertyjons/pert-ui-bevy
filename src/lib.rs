@@ -23,7 +23,7 @@ pub use input::{PertUiInputState, map_cursor_icon};
 pub use plugin::{PertUiDiagnostics, PertUiPlugin, PertUiSystems};
 #[cfg(feature = "cpu")]
 pub use render::PertUiCpuPresenter;
-pub use render::{PertUiFrame, PertUiLatestFrame, PertUiTexture};
+pub use render::{FrameRevision, PertUiFrame, PertUiLatestFrame, PertUiTexture};
 
 // Compile-time guarantee that `DisplayList` and `PertUiFrame` can cross from
 // Bevy's `MainWorld` into `RenderApp` during `ExtractSchedule`.

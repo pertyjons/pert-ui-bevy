@@ -1,0 +1,182 @@
+# Project instructions for pert-ui-bevy
+
+## Scope and routing
+
+These instructions apply throughout this repository; user instructions take
+precedence. Code, comments, documentation and commit messages are in English;
+respond to the user in their language. This file is the single authoritative
+instruction file; `CLAUDE.md` and `GEMINI.md` only contain `@AGENTS.md`. Put
+instructions here, never there.
+
+This crate is a Bevy 0.20 plugin hosting the `pert-ui` GUI engine, for
+standalone UI applications and 2D/3D game HUD overlays. Bevy owns windows, the
+event loop and presentation; `pert-ui` owns UI state, layout, text, focus and
+input routing. It is an early, unpublished scaffold: do not describe planned
+behavior, platforms or performance targets as working.
+
+Read the governing document before changing an area:
+
+| Area | Read first |
+|---|---|
+| Systems, schedules, plugin wiring, assets, render world, waking | [docs/bevy-best-practices.md](docs/bevy-best-practices.md) |
+| Architecture, verified Bevy/`pert-ui` constraints, roadmap | [plans/bevy-0.20-plugin-plan.md](plans/bevy-0.20-plugin-plan.md) |
+| Plan index and status | [plans/README.md](plans/README.md) |
+| `pert-ui` host contract and engine rules | `../pert-ui/AGENTS.md`, which routes to its own docs |
+
+## The pert-ui sibling checkout
+
+The build uses path dependencies on `../pert-ui/crates/{ui,scene}`, plus
+`crates/noto` for tests. That is a separate repository with its own rules:
+
+- Work here does not authorize changes there. If a capability is missing,
+  verify that in its code, then report it.
+- Use only its public API, and never introduce Bevy types into it.
+- An unexplained build break may come from the sibling's current state; check
+  its Git status before working around it here.
+
+## Architecture
+
+Per-frame data flow, wired in `src/plugin.rs`:
+
+1. `PreUpdate`: `SyncViewport`, then `Input`. The primary window's physical size
+   and scale reach the runtime first, then `RawWinitWindowEvent`s are forwarded
+   in arrival order (`src/input.rs`, `winit_bridge`).
+2. `PostUpdate`: `Flush`, `Render`, `SyncWindowState`. `PertUiHost::tick_now`
+   paints into `PertUiLatestFrame`, `PertUiCpuPresenter` rasterizes that into
+   the `PertUiTexture` image, and the cursor icon is synced to the window.
+3. `Last`: runtime shutdown on `AppExit`, with `Drop` as the fallback.
+
+Only the primary window is handled. The texture is produced but not drawn:
+there is no composite pass, `RenderApp` code or example yet. IME and clipboard
+integration and deadline wake timers are also missing.
+
+## Invariants
+
+- **Threading:** `pert_ui::Runtime` is `!Send`; reach `PertUiHost` only through
+  `NonSend`/`NonSendMut`. What crosses to the render world is `PertUiFrame`
+  (`Arc<DisplayList>` plus revision), asserted `Send + Sync` in `src/lib.rs`.
+- **Revision gating:** the revision increases only on an actual paint, and
+  downstream stages skip an unchanged revision. A static UI must cost no repaint
+  or upload.
+- **Bounded settling:** `paint()` can return `PendingUpdates`; `tick_at` reflushes
+  at most `MAX_SETTLE_FLUSHES` times.
+- **Clock:** the UI runs on monotonic real time, never Bevy's virtual or pausable
+  time.
+- **Color:** the texture is `Rgba8UnormSrgb` with premultiplied alpha. Composite
+  it with premultiplied blending, never straight alpha.
+- **Keyboard:** route keys through `Runtime::command_key_input`, not `key_input`,
+  or shortcuts and held-input bindings break. Ignore synthetic key events.
+- **HUD arbitration:** games read `PertUiInputState` in `Update`. `wants_pointer`
+  covers only events handled that frame; a visible panel without a click handler
+  reports `Ignored`, so clicks can fall through until `pert-ui-runtime` offers a
+  hit-test query. Do not present arbitration as complete.
+- **Errors:** return typed `PertUiBevyError`s; systems record them in
+  `PertUiDiagnostics` instead of panicking the host application.
+
+## Rust and data rules
+
+These follow `../pert-ui/AGENTS.md`, adapted to this crate.
+
+- **Newtypes:** give domain quantities and identities validated types with
+  private fields and invariants, not bare integers, floats or tuples. Reuse
+  `pert-ui` and Bevy types (`PhysicalExtent`, `Viewport`, `Entity`) before adding
+  new ones. Keep physical and logical pixels distinct in types or names.
+- **Identities:** keep IDs distinct from indices, labels, display order and
+  revisions, so that recreating or reordering something (windows, for example)
+  cannot retarget stale events.
+- **Typed choices:** prefer an enum to a `bool` or string when a value has named
+  meanings, and key per-variant data by variant, never by array position. Match
+  exhaustively where the enum allows it, so new variants fail to compile.
+- **Validation:** reject invalid external values, including non-finite numbers,
+  through `TryFrom` or fallible constructors. Clamp only at documented limits.
+- **Errors:** return typed errors (`thiserror`), and never discard a failure
+  silently. `let _ =` on a `Result` needs a comment saying why it is safe.
+  Fallbacks need defined semantics. No `unwrap`/`expect` in production code. A
+  detected bug is reported too, not a panic: a plugin must not crash its host.
+- **Unsafe:** `unsafe_code` is denied. Discuss any new `unsafe` boundary with the
+  user first, isolate it in its own module, document its safety invariants and
+  test it.
+- **Ownership:** no global mutable state, implicit background executors or public
+  shared mutexes as an ownership model. Share immutable snapshots through `Arc`.
+- **API shape:** use `#[must_use]` where dropping a value, handle or builder is a
+  mistake, `#[non_exhaustive]` on public enums and errors expected to grow, `Self`
+  in impls, and conventional conversion traits.
+- **Public structs:** keep fields private behind accessors, and implement the
+  common traits that apply (`Clone`, `Eq`, `Hash`, `Default`, `Display`, ...).
+- **Features:** keep every feature additive. Enabling one must never remove or
+  change a public item, and every combination must build on its platforms.
+- **Semver:** Bevy and `pert-ui` types are part of this crate's public API, so a
+  breaking upgrade of either is a breaking release here. Before 1.0, that means
+  raising the minor version.
+- **Cleanup:** use `std::mem::DropGuard` when state must be restored on every
+  exit path, instead of repeating the cleanup before each return.
+- **Abstractions:** add one only for a demonstrated need. Keep input translation,
+  hosting, presentation and plugin wiring in their separate modules.
+- **Real-time producers:** callbacks feeding live data must not allocate, lock,
+  panic, log, do I/O, wake the event loop or drop heap data. This applies to
+  examples too.
+- **Toolchain:** stable Rust at the version pinned in `rust-toolchain.toml`, kept
+  equal to `rust-version` in `Cargo.toml`. No `RUSTC_BOOTSTRAP`.
+- **Structural searches:** use `ast-grep` for structural Rust searches and
+  rewrites, `rg` for files and literal text. If `ast-grep` is missing, say so.
+
+## Code, API and documentation
+
+- `Cargo.toml` lints deny `unsafe_code`, missing docs, missing `Debug` impls,
+  missing `# Errors`/`# Panics` sections, `unwrap`/`expect` outside tests,
+  discarded `#[must_use]` results and more. Never relax them without asking the
+  user. A justified local exception uses `#[expect(lint, reason = "...")]`, never
+  `#[allow]`, so that it is flagged once it is no longer needed.
+- Rustdoc for a public item belongs in the same change: purpose, defaults,
+  units, thread restrictions and errors. Never use `#[doc(hidden)]` or `ignore`d
+  examples to avoid documenting something; use `no_run` when a window is needed.
+- Keep internals `pub(crate)`. Bevy and `pert-ui` types may appear in the public
+  API; raw `winit` types stay inside `winit_bridge`.
+- Expose each public item through one path only, from the crate root.
+- Rustdoc describes current behavior. Design history belongs in `plans/`.
+- Test observable behavior and contracts. Do not restate constants or mirror the
+  implementation's own logic.
+- Tests live in `src/tests.rs`, never inline in production modules. Use
+  `PertUiHost::tick_at` with explicit timestamps and `FontSource::none()` or
+  `pert-ui-noto`, so tests depend on neither time nor installed fonts.
+- When behavior changes, update rustdoc, tests, `README.md` and the plan's
+  status together.
+
+## Verification
+
+There is no CI or gate script here; run these directly:
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets
+cargo test
+cargo test host_paints_only_when_damaged    # single test, by name substring
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+```
+
+| Change | Required checks |
+|---|---|
+| Markdown only | Links resolve, `git diff --check`, consistency with the code. |
+| Ordinary implementation | Format, Clippy, tests, rustdoc. |
+| Features, dependencies or `#[cfg]` code | The above plus the reduced feature sets below. |
+| Windowing, input or rendering | The above plus a run in a real window; headless tests do not establish native behavior. State it when that was not done. |
+
+```bash
+cargo clippy --all-targets --no-default-features
+cargo clippy --all-targets --no-default-features --features cpu
+cargo clippy --all-targets --no-default-features --features winit,wayland
+cargo test --no-default-features
+```
+
+The plugin-level test needs `cpu`, so `--no-default-features` silently skips it.
+`Cargo.lock` is gitignored, so dependency resolution can differ between machines.
+`.cargo/config.toml` makes `cargo update` skip versions younger than the
+configured age; do not override that without asking the user.
+
+## Working practice
+
+- Preserve unrelated changes, stage only intended paths, and never claim a check
+  or platform result you did not verify.
+- Never publish the crate without an explicit instruction.
+- Fix deviations that are in scope. Report verified out-of-scope findings in your
+  reply instead of silently fixing or ignoring them.

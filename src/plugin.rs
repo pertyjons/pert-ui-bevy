@@ -7,7 +7,7 @@ use crate::{
 use bevy_app::Startup;
 use bevy_app::{App, AppExit, Last, Plugin, PostUpdate, PreUpdate};
 #[cfg(feature = "cpu")]
-use bevy_asset::Assets;
+use bevy_asset::{AssetEventSystems, Assets};
 use bevy_ecs::{
     entity::Entity,
     message::MessageReader,
@@ -52,15 +52,30 @@ pub enum PertUiSystems {
 /// instead of panicking the surrounding Bevy application.
 #[derive(Clone, Debug, Default, Resource)]
 pub struct PertUiDiagnostics {
-    /// Most recent runtime, draw, or render error message, if any.
-    pub last_error: Option<String>,
-    /// Total count of non-fatal errors observed since startup.
-    pub error_count: u64,
-    /// Errors drained from `Runtime::take_shutdown_errors` during exit.
-    pub shutdown_errors: Vec<String>,
+    last_error: Option<String>,
+    error_count: u64,
+    shutdown_errors: Vec<String>,
 }
 
 impl PertUiDiagnostics {
+    /// Most recent runtime, draw, or render error message, if any.
+    #[must_use]
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Total count of non-fatal errors observed since startup.
+    #[must_use]
+    pub const fn error_count(&self) -> u64 {
+        self.error_count
+    }
+
+    /// Messages of errors reported by the runtime during shutdown.
+    #[must_use]
+    pub fn shutdown_errors(&self) -> &[String] {
+        &self.shutdown_errors
+    }
+
     fn record(&mut self, error: impl std::fmt::Display) {
         let message = error.to_string();
         bevy_log::error!("pert-ui-bevy: {message}");
@@ -111,22 +126,34 @@ impl PertUiPlugin {
 
 impl Plugin for PertUiPlugin {
     fn build(&self, app: &mut App) {
-        let config = self
+        // Bevy builds a plugin instance once, so the slot is always filled here.
+        // Poisoning is harmless: the slot is only ever taken as a whole.
+        let PertUiConfig {
+            font_source,
+            background,
+            sync_cursor_icon,
+            enable_cpu_texture,
+        } = self
             .config
             .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
             .unwrap_or_default();
-        let (font_source, background, sync_cursor_icon, enable_cpu_texture) = config.into_parts();
+
+        let mut host = PertUiHost::new(font_source);
+        let mut diagnostics = PertUiDiagnostics::default();
+        if let Err(err) = host.apply_background(background) {
+            diagnostics.record(err);
+        }
 
         #[cfg(not(feature = "cpu"))]
         let _ = enable_cpu_texture;
 
-        app.insert_non_send(PertUiHost::new(font_source, background))
+        app.insert_non_send(host)
             .init_resource::<PertUiInputState>()
             .init_resource::<PertUiLatestFrame>()
             .init_resource::<PertUiTexture>()
-            .init_resource::<PertUiDiagnostics>()
+            .insert_resource(diagnostics)
             .insert_resource(PluginRuntimeOptions {
                 sync_cursor_icon,
                 #[cfg(feature = "cpu")]
@@ -178,7 +205,10 @@ impl Plugin for PertUiPlugin {
 
         #[cfg(feature = "cpu")]
         if enable_cpu_texture {
-            app.add_systems(PostUpdate, render_cpu_texture.in_set(PertUiSystems::Render));
+            // Write the image before Bevy publishes asset changes, or the new
+            // texture reaches the renderer one update late.
+            app.configure_sets(PostUpdate, PertUiSystems::Render.before(AssetEventSystems))
+                .add_systems(PostUpdate, render_cpu_texture.in_set(PertUiSystems::Render));
         }
     }
 }
@@ -228,7 +258,9 @@ fn forward_raw_winit_input(
             }
             Err(err) => {
                 diagnostics.record(err);
-                let _ = host.runtime_mut().cancel_input();
+                if let Err(err) = host.runtime_mut().cancel_input() {
+                    diagnostics.record(err);
+                }
             }
         }
     }
