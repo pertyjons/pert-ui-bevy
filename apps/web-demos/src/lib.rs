@@ -14,6 +14,8 @@ use pert_ui::{FontData, FontSource};
 use pert_ui_bevy::PertUiConfig;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
+#[path = "../../../examples/cube/main.rs"]
+mod cube;
 #[path = "../../../examples/farseed/main.rs"]
 #[expect(dead_code, reason = "`main` is the desktop entry point")]
 mod farseed;
@@ -42,14 +44,15 @@ pub fn start(
     mono: Vec<u8>,
     seed: Option<u32>,
 ) -> Result<(), JsError> {
+    let fonts = FontSource::fixed(FontData::from_owned(sans), FontData::from_owned(mono))?;
     let build: &dyn Fn(PertUiConfig) -> App = match name {
+        "cube" => &|config| cube::app(config, fonts.clone()),
         "farseed" => &|config| farseed::app(config, seed),
         "hud_3d" => &hud_3d::app,
         "standalone" => &standalone::app,
         _ => return Err(JsError::new(&format!("there is no example named {name:?}"))),
     };
-    let fonts = FontSource::fixed(FontData::from_owned(sans), FontData::from_owned(mono))?;
-    let mut app = build(PertUiConfig::new().with_font_source(fonts));
+    let mut app = build(PertUiConfig::new().with_font_source(fonts.clone()));
 
     // Nothing wakes a reactive app for UI deadlines in a browser.
     app.insert_resource(WinitSettings::game());

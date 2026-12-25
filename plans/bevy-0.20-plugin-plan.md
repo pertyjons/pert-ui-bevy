@@ -267,6 +267,14 @@ time of an app update, and that including the wait for the GPU to finish.
    typed ECS↔`Signal` synchronization helpers (one-way projections + action
    queues).
 
+### The cube that edits itself
+
+`examples/cube` puts four panels on the sides of a cube, whose shape, color, motion
+and surface they edit. They are one `PertUiHost` in one texture. A ray is tested
+against the same bent grid as the mesh, so controls are hit where they are seen, and
+a drag is followed on the cube as it was at the press. The keyboard does not reach
+the panels. Their own theme follows the color of the cube.
+
 ### Farseed, the showcase demo
 
 `examples/farseed` shows what `pert-ui` and Bevy do together: every number is a

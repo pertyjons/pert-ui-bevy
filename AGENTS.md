@@ -177,9 +177,10 @@ cargo fmt --check
 cargo clippy --all-targets
 cargo test
 cargo test host_paints_only_when_damaged    # single test, by name substring
-cargo test --example farseed                # the tests of that example
+cargo test --example farseed                # the tests of that example; also cube
 cargo run --example farseed                 # the showcase; -- 1234 --1984 --bridge, --galaxy, --market, --ship, --about
 cargo test gpu -- --ignored                 # needs a GPU: device, size, and the picture against the CPU's
+cargo run --example cube                    # panels on the sides of the cube they edit
 cargo run --example standalone              # needs a desktop session
 cargo run --example hud_3d                  # HUD, arbitration, signals and ECS
 PERT_UI_SCREENSHOT=/path/ui.png cargo run --example standalone   # save and exit
