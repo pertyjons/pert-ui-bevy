@@ -9,7 +9,8 @@ loop, and presentation.
 
 ## Status
 
-**Early foundation (Phase 0 / Phase 1 scaffold).** See
+**Early prototype (Phase 1).** The UI is rasterized on the CPU and drawn over the
+primary window. IME, clipboard and multi-window support are missing. See
 [plans/bevy-0.20-plugin-plan.md](plans/bevy-0.20-plugin-plan.md) for the full
 architecture and phased roadmap.
 
@@ -25,13 +26,15 @@ architecture and phased roadmap.
   when `needs_paint()` is true, and publishes `PertUiInputState` for game input
   arbitration.
 - **`RenderApp` / presentation:** Phase 1 rasterizes damaged `DisplayList`
-  scenes via `pert-ui-cpu` into an `Rgba8UnormSrgb` Bevy `Image` asset; later
+  scenes via `pert-ui-cpu` into an `Rgba8UnormSrgb` Bevy `Image` asset and
+  composites it over the window's cameras with premultiplied alpha; later
   phases swap in a surface-free `pert-ui-wgpu` `SceneRenderer` behind the same
   cached-texture composite contract.
 
 ## Quick check
 
 ```bash
+cargo run --example standalone
 cargo test
 cargo clippy --all-targets
 ```

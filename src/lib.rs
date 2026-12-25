@@ -12,9 +12,13 @@ mod error;
 mod host;
 mod input;
 mod plugin;
+#[cfg(feature = "present")]
+mod present;
 mod render;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "winit")]
+mod wake;
 
 pub use config::{BackgroundPolicy, PertUiConfig};
 pub use error::PertUiBevyError;

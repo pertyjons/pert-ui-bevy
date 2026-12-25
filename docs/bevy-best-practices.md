@@ -89,6 +89,13 @@ longer exist.
   bind groups in `PrepareBindGroups`.
 - Rendering is schedule-based: use systems ordered in `Core2d`, `Core3d` or
   `RenderGraph`. Do not follow older guides built on render graph nodes.
+- Systems directly in `RenderGraph` can push encoders to `PendingCommandBuffers`.
+  `RenderContext` is deferred, and that schedule's weakly chained sets insert no
+  sync point before submission.
+- To draw over a window after its cameras, use a camera's
+  `ViewTarget::out_texture_color_attachment(None)`, which loads existing pixels.
+- Pipelines wait for asynchronously loaded shaders. In a reactive app, wake the
+  event loop while a pass is not ready, or it stays missing until the next event.
 - Command buffers are submitted together in `RenderGraphSystems::Submit`. Data
   written with `queue.write_buffer` for several views must use separate buffers
   or ranges.

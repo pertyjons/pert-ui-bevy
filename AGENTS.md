@@ -43,12 +43,14 @@ Per-frame data flow, wired in `src/plugin.rs`:
    in arrival order (`src/input.rs`, `winit_bridge`).
 2. `PostUpdate`: `Flush`, `Render`, `SyncWindowState`. `PertUiHost::tick_now`
    paints into `PertUiLatestFrame`, `PertUiCpuPresenter` rasterizes that into
-   the `PertUiTexture` image, and the cursor icon is synced to the window.
+   the `PertUiTexture` image, and the cursor icon is synced to the window. After
+   `Flush`, the next UI deadline goes to the wake thread (`src/wake.rs`).
 3. `Last`: runtime shutdown on `AppExit`, with `Drop` as the fallback.
+4. `RenderApp`: `src/present.rs` (feature `present`) blits the texture onto the
+   primary window's camera output, once per frame after `camera_driver`.
 
-Only the primary window is handled. The texture is produced but not drawn:
-there is no composite pass, `RenderApp` code or example yet. IME and clipboard
-integration and deadline wake timers are also missing.
+Only the primary window is handled, and it needs a camera, since Bevy presents
+nothing without one. IME and clipboard integration are missing.
 
 ## Invariants
 
@@ -64,6 +66,10 @@ integration and deadline wake timers are also missing.
   time.
 - **Color:** the texture is `Rgba8UnormSrgb` with premultiplied alpha. Composite
   it with premultiplied blending, never straight alpha.
+- **Composite target:** draw to the camera's `ViewTarget` output, not to
+  `ExtractedWindow`; screenshots redirect only the former.
+- **Hidden windows:** an occluded or zero-sized window neither animates nor
+  paints, but keeps its damage and still runs application timers.
 - **Keyboard:** route keys through `Runtime::command_key_input`, not `key_input`,
   or shortcuts and held-input bindings break. Ignore synthetic key events.
 - **HUD arbitration:** games read `PertUiInputState` in `Update`. `wants_pointer`
@@ -151,6 +157,8 @@ cargo fmt --check
 cargo clippy --all-targets
 cargo test
 cargo test host_paints_only_when_damaged    # single test, by name substring
+cargo run --example standalone              # needs a desktop session
+PERT_UI_SCREENSHOT=/path/ui.png cargo run --example standalone   # save and exit
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
@@ -164,11 +172,14 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```bash
 cargo clippy --all-targets --no-default-features
 cargo clippy --all-targets --no-default-features --features cpu
+cargo clippy --all-targets --no-default-features --features present
 cargo clippy --all-targets --no-default-features --features winit,wayland
+cargo clippy --lib --no-default-features --features cpu,present,winit
 cargo test --no-default-features
 ```
 
-The plugin-level test needs `cpu`, so `--no-default-features` silently skips it.
+The `--lib` run matters: the `bevy` dev-dependency enables extra features in the
+other builds, which can hide a missing one. The plugin-level test needs `cpu`, so `--no-default-features` silently skips it.
 `Cargo.lock` is gitignored, so dependency resolution can differ between machines.
 `.cargo/config.toml` makes `cargo update` skip versions younger than the
 configured age; do not override that without asking the user.

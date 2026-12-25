@@ -35,6 +35,8 @@ pub struct PertUiHost {
     started_at: Instant,
     last_elapsed: Duration,
     last_viewport: Option<Viewport>,
+    occluded: bool,
+    visible: bool,
     revision: FrameRevision,
     latest_frame: Option<PertUiFrame>,
     shutdown_errors: Vec<pert_ui::RuntimeError>,
@@ -66,6 +68,8 @@ impl PertUiHost {
             started_at: Instant::now(),
             last_elapsed: Duration::ZERO,
             last_viewport: None,
+            occluded: false,
+            visible: true,
             revision: FrameRevision::default(),
             latest_frame: None,
             shutdown_errors: Vec::new(),
@@ -138,22 +142,43 @@ impl PertUiHost {
             return Ok(false);
         }
         if physical_width == 0 || physical_height == 0 {
-            if self.last_viewport.is_some() {
-                self.last_viewport = None;
-                self.runtime.set_window_visible(false)?;
-                return Ok(true);
-            }
-            return Ok(false);
+            let changed = self.last_viewport.take().is_some();
+            self.sync_visibility()?;
+            return Ok(changed);
         }
         let extent = PhysicalExtent::new(physical_width, physical_height);
         let viewport = Viewport::from_physical(extent, scale_factor)?;
         if self.last_viewport == Some(viewport) {
             return Ok(false);
         }
-        self.runtime.set_window_visible(true)?;
         self.runtime.set_viewport(viewport)?;
         self.last_viewport = Some(viewport);
+        self.sync_visibility()?;
         Ok(true)
+    }
+
+    /// Records whether the window is completely hidden from view.
+    ///
+    /// While it is, the UI neither animates nor paints, but application timers
+    /// and commands still run.
+    ///
+    /// # Errors
+    /// Returns [`PertUiBevyError::Runtime`] if the runtime rejects the change.
+    pub fn set_occluded(&mut self, occluded: bool) -> Result<(), PertUiBevyError> {
+        if self.shut_down || self.runtime.is_closed() {
+            return Ok(());
+        }
+        self.occluded = occluded;
+        self.sync_visibility()
+    }
+
+    fn sync_visibility(&mut self) -> Result<(), PertUiBevyError> {
+        let visible = self.last_viewport.is_some() && !self.occluded;
+        if visible != self.visible {
+            self.runtime.set_window_visible(visible)?;
+            self.visible = visible;
+        }
+        Ok(())
     }
 
     /// Advances the host using a monotonic real-time clock, flushes pending UI
@@ -187,7 +212,8 @@ impl PertUiHost {
         let _report = self.runtime.flush_windows(now)?;
         self.reject_unsupported_presentation_requests()?;
 
-        if !self.runtime.needs_paint() {
+        // Keep the damage of a hidden window until it is shown again.
+        if !self.visible || !self.runtime.needs_paint() {
             return Ok(None);
         }
 
@@ -223,6 +249,16 @@ impl PertUiHost {
     #[must_use]
     pub fn next_deadline(&self) -> Option<Duration> {
         self.runtime.application_deadline()
+    }
+
+    /// [`Self::next_deadline`] on the system's monotonic clock, or `None` when
+    /// nothing is scheduled or the host has shut down.
+    #[cfg(feature = "winit")]
+    pub(crate) fn next_wake(&self) -> Option<Instant> {
+        if self.shut_down || self.runtime.is_closed() {
+            return None;
+        }
+        self.started_at.checked_add(self.next_deadline()?)
     }
 
     /// Revision of the latest painted frame ([`FrameRevision::default`] before

@@ -8,6 +8,8 @@ use bevy_app::Startup;
 use bevy_app::{App, AppExit, Last, Plugin, PostUpdate, PreUpdate};
 #[cfg(feature = "cpu")]
 use bevy_asset::{AssetEventSystems, Assets};
+#[cfg(feature = "winit")]
+use bevy_ecs::system::NonSend;
 use bevy_ecs::{
     entity::Entity,
     message::MessageReader,
@@ -18,7 +20,9 @@ use bevy_ecs::{
 };
 #[cfg(feature = "cpu")]
 use bevy_image::Image;
-use bevy_window::{CursorIcon as BevyCursorIcon, CursorSystems, PrimaryWindow, Window};
+use bevy_window::{
+    CursorIcon as BevyCursorIcon, CursorSystems, PrimaryWindow, Window, WindowOccluded,
+};
 use pert_ui::host::HostIntegration;
 
 #[cfg(feature = "cpu")]
@@ -89,6 +93,8 @@ struct PluginRuntimeOptions {
     sync_cursor_icon: bool,
     #[cfg(feature = "cpu")]
     enable_cpu_texture: bool,
+    #[cfg(feature = "present")]
+    present_to_window: bool,
 }
 
 /// Bevy 0.20 plugin that hosts a [`PertUiHost`] on Bevy's main thread.
@@ -133,6 +139,7 @@ impl Plugin for PertUiPlugin {
             background,
             sync_cursor_icon,
             enable_cpu_texture,
+            present_to_window,
         } = self
             .config
             .lock()
@@ -148,6 +155,8 @@ impl Plugin for PertUiPlugin {
 
         #[cfg(not(feature = "cpu"))]
         let _ = enable_cpu_texture;
+        #[cfg(not(feature = "present"))]
+        let _ = present_to_window;
 
         app.insert_non_send(host)
             .init_resource::<PertUiInputState>()
@@ -158,7 +167,10 @@ impl Plugin for PertUiPlugin {
                 sync_cursor_icon,
                 #[cfg(feature = "cpu")]
                 enable_cpu_texture,
-            });
+                #[cfg(feature = "present")]
+                present_to_window,
+            })
+            .add_message::<WindowOccluded>();
 
         #[cfg(feature = "cpu")]
         if enable_cpu_texture {
@@ -169,6 +181,10 @@ impl Plugin for PertUiPlugin {
         {
             app.insert_non_send(RawInputState::default());
             app.add_systems(Startup, install_winit_wake_delivery);
+            app.add_systems(
+                PostUpdate,
+                schedule_deadline_wake.after(PertUiSystems::Flush),
+            );
             app.add_systems(
                 PreUpdate,
                 forward_raw_winit_input.in_set(PertUiSystems::Input),
@@ -211,19 +227,60 @@ impl Plugin for PertUiPlugin {
                 .add_systems(PostUpdate, render_cpu_texture.in_set(PertUiSystems::Render));
         }
     }
+
+    // The render sub-app may be added after this plugin, so extend it here.
+    #[cfg(feature = "present")]
+    fn finish(&self, app: &mut App) {
+        if !app
+            .world()
+            .resource::<PluginRuntimeOptions>()
+            .present_to_window
+        {
+            return;
+        }
+        #[cfg(feature = "winit")]
+        let proxy = app
+            .world()
+            .get_resource::<bevy_winit::EventLoopProxyWrapper>()
+            .map(|proxy| (**proxy).clone());
+        let Some(render_app) = app.get_sub_app_mut(bevy_render::RenderApp) else {
+            return;
+        };
+        crate::present::add_composite_pass(render_app);
+        #[cfg(feature = "winit")]
+        if let Some(proxy) = proxy {
+            crate::present::set_render_wake(render_app, proxy);
+        }
+    }
 }
 
 #[cfg(feature = "winit")]
 fn install_winit_wake_delivery(
+    mut commands: Commands,
     host: NonSendMut<PertUiHost>,
     proxy: Option<Res<bevy_winit::EventLoopProxyWrapper>>,
+    mut diagnostics: ResMut<PertUiDiagnostics>,
 ) {
     let Some(proxy) = proxy else {
         return;
     };
     let proxy = (*proxy).clone();
-    host.runtime()
-        .set_wake_delivery(move || proxy.send_event(bevy_winit::WinitUserEvent::WakeUp).is_ok());
+    let wake = move || proxy.send_event(bevy_winit::WinitUserEvent::WakeUp).is_ok();
+    host.runtime().set_wake_delivery(wake.clone());
+    match crate::wake::DeadlineWaker::new(wake) {
+        Ok(waker) => commands.insert_resource(waker),
+        Err(err) => diagnostics.record(format_args!("cannot start the wake thread: {err}")),
+    }
+}
+
+#[cfg(feature = "winit")]
+fn schedule_deadline_wake(
+    host: NonSend<PertUiHost>,
+    waker: Option<ResMut<crate::wake::DeadlineWaker>>,
+) {
+    if let Some(mut waker) = waker {
+        waker.schedule(host.next_wake(), std::time::Instant::now());
+    }
 }
 
 #[cfg(feature = "winit")]
@@ -273,11 +330,19 @@ fn forward_raw_winit_input(
 fn sync_primary_viewport(
     mut host: NonSendMut<PertUiHost>,
     mut diagnostics: ResMut<PertUiDiagnostics>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mut occlusion: MessageReader<WindowOccluded>,
 ) {
-    let Some(window) = windows.iter().next() else {
+    let Some((entity, window)) = windows.iter().next() else {
+        occlusion.clear();
         return;
     };
+    let latest = occlusion.read().filter(|change| change.window == entity);
+    if let Some(change) = latest.last()
+        && let Err(err) = host.set_occluded(change.occluded)
+    {
+        diagnostics.record(err);
+    }
     if let Err(err) = host.sync_viewport(
         window.physical_width(),
         window.physical_height(),

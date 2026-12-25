@@ -21,6 +21,7 @@ pub struct PertUiConfig {
     pub(crate) background: BackgroundPolicy,
     pub(crate) sync_cursor_icon: bool,
     pub(crate) enable_cpu_texture: bool,
+    pub(crate) present_to_window: bool,
 }
 
 impl std::fmt::Debug for PertUiConfig {
@@ -29,6 +30,7 @@ impl std::fmt::Debug for PertUiConfig {
             .field("background", &self.background)
             .field("sync_cursor_icon", &self.sync_cursor_icon)
             .field("enable_cpu_texture", &self.enable_cpu_texture)
+            .field("present_to_window", &self.present_to_window)
             .finish_non_exhaustive()
     }
 }
@@ -44,6 +46,7 @@ impl Default for PertUiConfig {
             background: BackgroundPolicy::Theme,
             sync_cursor_icon: true,
             enable_cpu_texture: cfg!(feature = "cpu"),
+            present_to_window: cfg!(feature = "present"),
         }
     }
 }
@@ -82,6 +85,15 @@ impl PertUiConfig {
         self
     }
 
+    /// Enables or disables drawing the UI texture over the primary window.
+    ///
+    /// Disable it to draw [`crate::PertUiTexture`] yourself, for example on a
+    /// mesh. Without the `present` feature the setting has no effect.
+    pub const fn with_window_presentation(mut self, enabled: bool) -> Self {
+        self.present_to_window = enabled;
+        self
+    }
+
     /// Configured root background policy.
     #[must_use]
     pub const fn background(&self) -> BackgroundPolicy {
@@ -92,6 +104,12 @@ impl PertUiConfig {
     #[must_use]
     pub const fn sync_cursor_icon(&self) -> bool {
         self.sync_cursor_icon
+    }
+
+    /// Whether the UI texture is drawn over the primary window.
+    #[must_use]
+    pub const fn window_presentation_enabled(&self) -> bool {
+        self.present_to_window
     }
 
     /// Whether Phase 1 CPU texture rasterization is enabled.
