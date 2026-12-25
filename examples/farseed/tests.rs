@@ -14,10 +14,11 @@ use super::{
     terrain::{Globe, Terrain},
     theme::{self, Era},
     trade::heading_key,
+    typefaces,
 };
 use bevy::{camera::CameraProjection, prelude::*};
 use pert_ui::{
-    ColorRole, FontData, FontSource, OpaqueColor, ThemeMode, Viewport,
+    ColorRole, FontSource, OpaqueColor, ThemeMode, Viewport,
     prelude::Point,
     testing::{Driver, PointerKind},
 };
@@ -33,11 +34,7 @@ fn seed(number: i64) -> Seed {
 }
 
 fn mounted(number: i64) -> (PertUiHost, Console, Survey) {
-    let fonts = FontSource::fixed(
-        FontData::from_static(pert_ui_noto::SANS),
-        FontData::from_static(pert_ui_noto::SANS_MONO),
-    )
-    .unwrap();
+    let fonts = FontSource::none();
     let mut host = PertUiHost::new(fonts);
     let survey = Survey::new(seed(number));
     let console = Console::mount(&mut host, &survey, Era::Survey, Page::Planet).unwrap();
@@ -670,11 +667,7 @@ fn on_the_bridge() -> (PertUiHost, Console, Bridge) {
     let (mut host, console, _) = mounted(i64::from(Seed::HOME));
     console.page.set(Page::Bridge).unwrap();
     Driver::new(host.runtime_mut()).settle().unwrap();
-    let fonts = FontSource::fixed(
-        FontData::from_static(pert_ui_noto::SANS),
-        FontData::from_static(pert_ui_noto::SANS_MONO),
-    )
-    .unwrap();
+    let fonts = FontSource::none();
     let mut bridge = Bridge::new(console.line.clone(), fonts).unwrap();
     bridge.agree(&console).unwrap();
     (host, console, bridge)
@@ -1153,4 +1146,16 @@ fn the_helm_can_be_left_and_taken_again() {
         assert_eq!(console.cockpit.helm.stick(), Vec2::NEG_X);
         ui.key_input(key, pert_ui::KeyAction::Release).unwrap();
     }
+}
+
+/// There is no other typeface to look in, on any computer.
+#[test]
+fn characters_without_a_glyph_are_no_error() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    typefaces::apply(host.runtime()).unwrap();
+    let label = pert_ui::prelude::Label::new("\u{65e5}\u{672c}");
+    let label = pert_ui::prelude::IntoElement::key(label, "foreign");
+    host.runtime_mut().mount_tree(label).unwrap();
+    assert!(host.tick_now().is_ok());
 }

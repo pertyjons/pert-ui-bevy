@@ -28,7 +28,7 @@ architecture and phased roadmap.
   when `needs_paint()` is true, and publishes `PertUiInputState` for game input
   arbitration. Panels claim the pointer, also between their controls. Mark the
   elements that fill the window of a HUD with `Element::with_pass_through`, or
-  the game gets no clicks; see `examples/hud_3d.rs`. A press outside the panels
+  the game gets no clicks; see `examples/cube/main.rs`. A press outside the panels
   releases keyboard focus.
 - **Presentation:** the `RenderApp` draws damaged `DisplayList` scenes with
   `pert-ui-wgpu` into a cached `Rgba8UnormSrgb` texture, and composites it over the
@@ -40,8 +40,6 @@ architecture and phased roadmap.
 ```bash
 cargo run --example farseed      # star systems from numbers: a planet, a bridge with panels in the scene, a ship to fly, a galaxy map, a market, a ship and an about window
 cargo run --example cube         # a cube with panels on its sides that bend, color and spin it, lit in its color, and a frame rate gauge
-cargo run --example standalone   # reactive desktop UI
-cargo run --example hud_3d       # transparent HUD over a 3D scene
 cargo test
 cargo clippy --all-targets
 ```

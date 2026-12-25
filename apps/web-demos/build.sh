@@ -13,14 +13,14 @@ fi
 
 cargo build --release --target wasm32-unknown-unknown
 target="${CARGO_TARGET_DIR:-target}"
-fonts="../../../pert-ui/crates/noto/assets"
 
 rm -rf dist
-mkdir -p dist/fonts
+mkdir -p dist/licenses
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir dist/pkg \
     "$target/wasm32-unknown-unknown/release/pert_ui_bevy_web_demos.wasm"
 cp web/index.html web/app.js dist/
-cp "$fonts"/{NotoSans.ttf,NotoSansMono.ttf,OFL.txt,OFL-NotoSansMono.txt} dist/fonts/
+# The fonts are in the module, and their license goes with every copy.
+cp ../../examples/assets/fonts/OFL-*.txt dist/licenses/
 
 module=dist/pkg/pert_ui_bevy_web_demos_bg.wasm
 if command -v wasm-opt >/dev/null 2>&1; then

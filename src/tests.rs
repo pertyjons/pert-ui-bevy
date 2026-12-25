@@ -39,12 +39,16 @@ impl Component for SolidPanel {
 }
 
 #[cfg(feature = "cpu")]
-fn noto_fonts() -> FontSource {
+fn example_fonts() -> FontSource {
     FontSource::fixed(
-        FontData::from_static(pert_ui_noto::SANS),
-        FontData::from_static(pert_ui_noto::SANS_MONO),
+        FontData::from_static(include_bytes!(
+            "../examples/assets/fonts/ChakraPetch-Medium.ttf"
+        )),
+        FontData::from_static(include_bytes!(
+            "../examples/assets/fonts/ShareTechMono-Regular.ttf"
+        )),
     )
-    .expect("bundled Noto fonts are valid")
+    .expect("the fonts of the examples are valid")
 }
 
 #[test]
@@ -136,7 +140,7 @@ fn plugin_runs_headless_bevy_app_and_uploads_srgb_texture() {
     app.init_resource::<Assets<Image>>();
     app.add_plugins(PertUiPlugin::with_config(
         PertUiConfig::new()
-            .with_font_source(noto_fonts())
+            .with_font_source(example_fonts())
             .with_background(BackgroundPolicy::Theme),
     ));
 

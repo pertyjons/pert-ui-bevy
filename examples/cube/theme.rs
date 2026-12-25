@@ -88,22 +88,22 @@ impl Light {
     }
 }
 
-/// The typefaces of Farseed. The fonts of the host remain for characters that
-/// these do not have.
+/// Uses the typefaces in `examples/assets`, which are part of the program. There
+/// are no others, so characters these do not have are shown as missing.
 pub(crate) fn write(ui: &Runtime) -> Result<(), RuntimeError> {
     let fonts = ui.fonts();
     for (role, face) in [
         (
             FontRole::Body,
-            FontData::from_static(include_bytes!("../farseed/fonts/ChakraPetch-Medium.ttf")),
+            FontData::from_static(include_bytes!("../assets/fonts/ChakraPetch-Medium.ttf")),
         ),
         (
             FontRole::Monospace,
-            FontData::from_static(include_bytes!("../farseed/fonts/ShareTechMono-Regular.ttf")),
+            FontData::from_static(include_bytes!("../assets/fonts/ShareTechMono-Regular.ttf")),
         ),
         (
             FontRole::Heading,
-            FontData::from_static(include_bytes!("../farseed/fonts/Michroma-Regular.ttf")),
+            FontData::from_static(include_bytes!("../assets/fonts/Michroma-Regular.ttf")),
         ),
     ] {
         fonts.set_default(role, fonts.register(face)?)?;

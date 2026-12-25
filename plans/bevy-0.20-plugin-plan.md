@@ -168,9 +168,9 @@ a pass-through marker. This crate uses both.
 ### Phase 1 — End-to-end 2D host prototype (CPU renderer → Bevy texture)
 
 Done: input and viewport bridge, cursor sync, wake delivery and deadline timer,
-hidden windows, composite pass, clipboard, `examples/standalone` and
-`examples/hud_3d`. HUD arbitration follows the owner that `dispatch_pointer` reports,
-and a resting pointer. Remaining: IME.
+hidden windows, composite pass and clipboard. HUD arbitration follows the owner that
+`dispatch_pointer` reports, and a resting pointer. The first examples, `standalone`
+and `hud_3d`, were removed when `farseed` and `cube` covered more. Remaining: IME.
 
 Goal: prove the entire host integration in real desktop windows before touching
 `pert-ui-wgpu`.

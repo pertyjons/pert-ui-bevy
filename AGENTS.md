@@ -26,7 +26,7 @@ Read the governing document before changing an area:
 ## The pert-ui sibling checkout
 
 The build uses path dependencies on `../pert-ui/crates/{ui,scene}`, plus
-`crates/noto` for tests. That is a separate repository with its own rules:
+`crates/extras` for the examples. That is a separate repository with its own rules:
 
 - Work here does not authorize changes there. If a capability is missing,
   verify that in its code, then report it.
@@ -164,7 +164,7 @@ These follow `../pert-ui/AGENTS.md`, adapted to this crate.
 - Tests live in `src/tests.rs`, or in `tests.rs` beside an example's `main.rs`,
   never inline in production modules. Use
   `PertUiHost::tick_at` with explicit timestamps and `FontSource::none()` or
-  `pert-ui-noto`, so tests depend on neither time nor installed fonts.
+  the fonts in `examples/assets/fonts`, so tests depend on neither time nor installed fonts.
 - When behavior changes, update rustdoc, tests, `README.md` and the plan's
   status together.
 
@@ -181,9 +181,7 @@ cargo test --example farseed                # the tests of that example; also cu
 cargo run --example farseed                 # the showcase; -- 1234 --1984 --bridge, --flight, --galaxy, --market, --ship, --about
 cargo test gpu -- --ignored                 # needs a GPU: device, size, and the picture against the CPU's
 cargo run --example cube                    # panels on the sides of the cube they edit
-cargo run --example standalone              # needs a desktop session
-cargo run --example hud_3d                  # HUD, arbitration, signals and ECS
-PERT_UI_SCREENSHOT=/path/ui.png cargo run --example standalone   # save and exit
+PERT_UI_SCREENSHOT=/path/ui.png cargo run --example cube   # save and exit; also farseed
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 

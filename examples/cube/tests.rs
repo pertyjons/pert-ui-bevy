@@ -3,23 +3,15 @@ use super::{
     panels::{PANEL, Panels, Setting},
     rate::Count,
     shape::{Face, Grip, Shape, Side, into_cube, seen_at},
-    versions,
+    theme, versions,
 };
 use bevy::prelude::*;
-use pert_ui::{FontData, FontSource, PointerButton, PointerKind};
+use pert_ui::{FontSource, PointerButton, PointerKind};
 use pert_ui_bevy::PertUiHost;
 use std::time::Duration;
 
-fn fonts() -> FontSource {
-    FontSource::fixed(
-        FontData::from_static(pert_ui_noto::SANS),
-        FontData::from_static(pert_ui_noto::SANS_MONO),
-    )
-    .unwrap()
-}
-
 fn panels() -> Panels {
-    let mut panels = Panels::new(fonts()).unwrap();
+    let mut panels = Panels::new().unwrap();
     panels.host.tick_now().unwrap();
     panels
 }
@@ -221,7 +213,8 @@ fn the_overlay_stays_in_the_corners_of_any_window() {
     for package in versions::PACKAGES {
         assert!(versions::version(package).is_some(), "{package}");
     }
-    let mut host = PertUiHost::new(fonts());
+    let mut host = PertUiHost::new(FontSource::none());
+    theme::write(host.runtime()).unwrap();
     let (mut rate, overlay) = overlay(host.runtime_mut()).unwrap();
     let root = host.mount_tree(overlay).unwrap();
     for (width, height) in [(1280, 720), (500, 400)] {

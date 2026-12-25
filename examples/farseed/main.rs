@@ -90,15 +90,15 @@ fn main() -> Result<AppExit, String> {
                 .and_then(|number| Seed::try_from(number).map_err(|error| error.to_string()))?;
         }
     }
-    let mut app = app(PertUiConfig::new(), Some(seed.get()));
+    let mut app = app(Some(seed.get()));
     app.insert_resource(Opening { seed, era, page });
     Ok(app.run())
 }
 
-/// Builds the example. `apps/web-demos` runs it in a browser with its own fonts
-/// and the `seed` in the address. A number that is not a system's opens the
+/// Builds the example. `apps/web-demos` runs it in a browser with the `seed` in
+/// the address. A number that is not a system's opens the
 /// usual one.
-pub(crate) fn app(config: PertUiConfig, seed: Option<u32>) -> App {
+pub(crate) fn app(seed: Option<u32>) -> App {
     let opening = Opening {
         seed: seed
             .and_then(|number| Seed::try_from(i64::from(number)).ok())
@@ -116,7 +116,12 @@ pub(crate) fn app(config: PertUiConfig, seed: Option<u32>) -> App {
             }),
             ..default()
         }),
-        PertUiPlugin::with_config(config.with_background(BackgroundPolicy::Transparent)),
+        PertUiPlugin::with_config(
+            PertUiConfig::new()
+                // `typefaces` brings the only ones.
+                .with_font_source(FontSource::none())
+                .with_background(BackgroundPolicy::Transparent),
+        ),
     ))
     .insert_resource(opening)
     .init_resource::<flight::Ship>()

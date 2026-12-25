@@ -248,8 +248,8 @@ pub(crate) struct Panels {
 }
 
 impl Panels {
-    pub(crate) fn new(fonts: FontSource) -> Result<Self, PertUiBevyError> {
-        let mut host = PertUiHost::new(fonts);
+    pub(crate) fn new() -> Result<Self, PertUiBevyError> {
+        let mut host = PertUiHost::new(FontSource::none());
         host.sync_viewport(PANEL as u32 * 4, PANEL as u32, 1.0)?;
         let ui = host.runtime_mut();
         theme::write(ui)?;

@@ -12,8 +12,9 @@ python3 -m http.server --bind 127.0.0.1 -d apps/web-demos/dist 8080
 ```
 
 Then open <http://127.0.0.1:8080/>, which starts Farseed. `?seed=1234` opens
-another of its star systems, and `?demo=cube`, `?demo=standalone` or
-`?demo=hud_3d` another example. If `wasm-opt` is installed, the build uses it to make the module smaller.
+another of its star systems, and `?demo=cube` the
+other example. If `wasm-opt` is installed, the build uses it to make the module
+smaller.
 
 ## WebGPU is required
 
@@ -25,7 +26,6 @@ offer WebGPU only over HTTPS and from localhost.
 ## Differences from the desktop
 
 - The event loop is continuous, since no thread can wait for UI deadlines.
-- Fonts are fetched by the page; a browser offers no system fonts.
 - Copy, cut and paste do not work.
 - Shortcuts use Ctrl, also on macOS.
 - Browsers do not report what a key types without Shift. Letters and digits are

@@ -2,23 +2,24 @@
 
 use pert_ui::{FontData, FontRole, Runtime, RuntimeError};
 
-/// Makes the demo look the same everywhere. The fonts the host was created with
-/// remain for characters these do not have.
+/// Makes the demo look the same everywhere. These typefaces are
+/// part of the program. There are no others, so characters they do not have are
+/// shown as missing.
 pub(crate) fn apply(ui: &Runtime) -> Result<(), RuntimeError> {
     let faces = [
         // Its cut corners match those of the panels.
         (
             FontRole::Body,
-            FontData::from_static(include_bytes!("fonts/ChakraPetch-Medium.ttf")),
+            FontData::from_static(include_bytes!("../assets/fonts/ChakraPetch-Medium.ttf")),
         ),
         (
             FontRole::Monospace,
-            FontData::from_static(include_bytes!("fonts/ShareTechMono-Regular.ttf")),
+            FontData::from_static(include_bytes!("../assets/fonts/ShareTechMono-Regular.ttf")),
         ),
         // Too wide for anything longer than a heading.
         (
             FontRole::Heading,
-            FontData::from_static(include_bytes!("fonts/Michroma-Regular.ttf")),
+            FontData::from_static(include_bytes!("../assets/fonts/Michroma-Regular.ttf")),
         ),
     ];
     let fonts = ui.fonts();

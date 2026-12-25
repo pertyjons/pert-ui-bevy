@@ -50,15 +50,12 @@ const FIELD_OF_VIEW: f32 = 0.7;
 /// Radians that the cube turns for each logical pixel of a drag.
 const DRAG: f32 = 0.008;
 
-// A browser has no system fonts, and the page starts the example itself.
-#[cfg(not(target_arch = "wasm32"))]
 fn main() -> AppExit {
-    app(PertUiConfig::new(), pert_ui::system_fonts()).run()
+    app().run()
 }
 
-/// Builds the example, with `fonts` for the panels on the cube.
-/// `apps/web-demos` runs it in a browser with its own fonts.
-pub(crate) fn app(config: PertUiConfig, fonts: FontSource) -> App {
+/// Builds the example. `apps/web-demos` runs it in a browser.
+pub(crate) fn app() -> App {
     let mut app = App::new();
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
@@ -69,7 +66,9 @@ pub(crate) fn app(config: PertUiConfig, fonts: FontSource) -> App {
             ..default()
         }),
         PertUiPlugin::with_config(
-            config
+            PertUiConfig::new()
+                // `theme` brings the only typefaces.
+                .with_font_source(FontSource::none())
                 .with_background(BackgroundPolicy::Transparent)
                 // The icon can also come from the panels.
                 .with_cursor_sync(false),
@@ -78,12 +77,7 @@ pub(crate) fn app(config: PertUiConfig, fonts: FontSource) -> App {
     .insert_resource(ClearColor(Color::srgb(0.02, 0.025, 0.04)))
     .init_resource::<Cube>()
     .init_resource::<Hold>()
-    .add_systems(
-        Startup,
-        (spawn_scene, mount_overlay, move |world: &mut World| {
-            mount_panels(world, fonts.clone())
-        }),
-    )
+    .add_systems(Startup, (spawn_scene, mount_overlay, mount_panels))
     .add_systems(
         Update,
         (
@@ -285,9 +279,9 @@ fn overlay(ui: &mut Runtime) -> Result<(Rate, Element), RuntimeError> {
 }
 
 /// Exclusive, because it adds the non-send [`Screens`] to the world.
-fn mount_panels(world: &mut World, fonts: FontSource) -> Result {
+fn mount_panels(world: &mut World) -> Result {
     world.insert_non_send(Screens {
-        panels: Panels::new(fonts)?,
+        panels: Panels::new()?,
         presenter: PertUiCpuPresenter::new(),
         texture: PertUiTexture::default(),
     });

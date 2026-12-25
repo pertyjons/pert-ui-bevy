@@ -80,7 +80,7 @@ impl PertUiConfig {
     }
 
     /// Supplies an explicit [`FontSource`] (for example `FontSource::fixed`
-    /// with `pert-ui-noto`, or `FontSource::none()` for deterministic headless
+    /// with fonts of the application, or `FontSource::none()` for deterministic headless
     /// tests).
     pub fn with_font_source(mut self, font_source: FontSource) -> Self {
         self.font_source = font_source;
