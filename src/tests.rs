@@ -774,6 +774,84 @@ mod clipboard {
     }
 }
 
+#[test]
+fn replacing_and_removing_an_external_image_preserves_other_identities() {
+    use crate::{PertUiExternalTextures, TextureUpdate};
+    let mut registry = PertUiExternalTextures::default();
+    let mut images = bevy_asset::Assets::<bevy_image::Image>::default();
+    let first = images.add(bevy_image::Image::default());
+    let second = images.add(bevy_image::Image::default());
+    let id = registry
+        .register(first.clone(), TextureUpdate::OnRequest)
+        .unwrap();
+    registry.replace(id, second.clone()).unwrap();
+    assert_eq!(
+        registry.get(id),
+        Some((second.id(), TextureUpdate::OnRequest))
+    );
+    registry.unregister(id).unwrap();
+    let next = registry.register(first, TextureUpdate::EveryFrame).unwrap();
+    assert_ne!(id, next);
+    assert!(registry.get(id).is_none());
+    assert!(registry.mark_dirty(id).is_err());
+    assert!(registry.replace(id, second).is_err());
+    assert!(registry.unregister(id).is_err());
+}
+
+#[cfg(any(feature = "cpu", feature = "gpu"))]
+struct Preview(pert_ui::ExternalTextureId);
+
+#[cfg(any(feature = "cpu", feature = "gpu"))]
+impl Component for Preview {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        p.draw_external_texture(
+            self.0,
+            Rect::from_size(p.size()),
+            pert_ui::ExternalTextureOptions::new()
+                .with_alpha(pert_ui::ExternalTextureAlpha::Opaque),
+        );
+        p.fill_rect(Rect::new(4.0, 0.0, 4.0, 8.0)?, Color::WHITE);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn cpu_keeps_the_ui_over_a_missing_camera_image() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(8, 8, 1.0).unwrap();
+    host.mount_tree(Element::new(
+        "camera",
+        Preview(pert_ui::ExternalTextureId::from_raw(1).unwrap()),
+    ))
+    .unwrap();
+    let frame = host.tick_at(Duration::ZERO).unwrap().unwrap();
+    let mut texture = PertUiTexture::default();
+    let mut images = Assets::default();
+    crate::PertUiCpuPresenter::default()
+        .sync_frame(&frame, &mut texture, &mut images)
+        .unwrap();
+    let bytes = images
+        .get(texture.image().unwrap())
+        .unwrap()
+        .data
+        .as_ref()
+        .unwrap();
+    assert_eq!(&bytes[..4], &[0, 0, 0, 255]);
+    assert_eq!(&bytes[24..28], &[255; 4]);
+
+    // WebGPU startup may finish after the CPU presented this exact frame.
+    #[cfg(feature = "gpu")]
+    {
+        let mut gpu = crate::PertUiGpuPresenter::default();
+        assert!(gpu.sync_frame(&frame, &mut texture, &mut images));
+        assert!(!gpu.sync_frame(&frame, &mut texture, &mut images));
+    }
+}
+
 /// Drawing with a real render device, but without a window.
 #[cfg(all(
     feature = "gpu",
@@ -850,8 +928,11 @@ mod gpu {
 
     /// The first pixel and the number of bytes of the UI on the GPU.
     fn drawn(app: &mut App) -> ([u8; 4], usize) {
+        read_image(app, image(app))
+    }
+
+    fn read_image(app: &mut App, image: Handle<Image>) -> ([u8; 4], usize) {
         app.insert_resource(Pixels::default());
-        let image = image(app);
         let reader = app
             .world_mut()
             .spawn(Readback::texture(image))
@@ -895,13 +976,280 @@ mod gpu {
         assert_eq!(diagnostics.last_error(), None);
     }
 
+    fn source(app: &mut App, rgba: [u8; 4]) -> Handle<Image> {
+        let mut image = Image::new_target_texture(
+            64,
+            16,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            None,
+        );
+        image.data = Some(rgba.repeat(64 * 16));
+        app.world_mut().resource_mut::<Assets<Image>>().add(image)
+    }
+
+    fn preview(app: &mut App, source: Handle<Image>) -> pert_ui::ExternalTextureId {
+        let id = app
+            .world_mut()
+            .resource_mut::<crate::PertUiExternalTextures>()
+            .register(source, crate::TextureUpdate::OnRequest)
+            .unwrap();
+        app.world_mut()
+            .non_send_mut::<PertUiHost>()
+            .mount_tree(Element::new("camera", super::Preview(id)))
+            .unwrap();
+        id
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn external_images_rebind_without_a_ui_paint() {
+        use crate::PertUiExternalTextures;
+        let mut app = app(UiRenderer::Automatic);
+        let red = source(&mut app, [255, 0, 0, 255]);
+        let id = preview(&mut app, red);
+        app.update();
+        let revision = app.world().resource::<PertUiTexture>().uploaded_revision();
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+        let green = source(&mut app, [0, 255, 0, 255]);
+        app.world_mut()
+            .resource_mut::<PertUiExternalTextures>()
+            .replace(id, green.clone())
+            .unwrap();
+        assert_eq!(drawn(&mut app).0, [0, 255, 0, 255]);
+        let mut replacement = Image::new_target_texture(
+            16,
+            16,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            None,
+        );
+        replacement.data = Some([0, 0, 255, 255].repeat(16 * 16));
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(green.id(), replacement)
+            .unwrap();
+        assert_eq!(drawn(&mut app).0, [0, 0, 255, 255]);
+        app.world_mut()
+            .resource_mut::<PertUiExternalTextures>()
+            .unregister(id)
+            .unwrap();
+        assert_eq!(drawn(&mut app).0, [0, 0, 0, 255]);
+        assert_eq!(
+            app.world().resource::<PertUiTexture>().uploaded_revision(),
+            revision
+        );
+        assert_eq!(
+            app.world().resource::<PertUiDiagnostics>().last_error(),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn hiding_the_primary_window_only_pauses_its_own_texture() {
+        use crate::{PertUiExternalTextures, TextureUpdate};
+        let mut app = app(UiRenderer::Automatic);
+        let red = source(&mut app, [255, 0, 0, 255]);
+        let id = preview(&mut app, red);
+        app.update();
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+
+        let mut windows = app
+            .world_mut()
+            .query_filtered::<&mut Window, With<PrimaryWindow>>();
+        windows.single_mut(app.world_mut()).unwrap().visible = false;
+        let green = source(&mut app, [0, 255, 0, 255]);
+        {
+            let mut registry = app.world_mut().resource_mut::<PertUiExternalTextures>();
+            registry.replace(id, green).unwrap();
+            registry.set_update(id, TextureUpdate::EveryFrame).unwrap();
+        }
+
+        // A second host samples the same source while the window is hidden.
+        let mut other = PertUiHost::new(FontSource::none());
+        other.sync_viewport(64, 16, 1.0).unwrap();
+        other
+            .mount_tree(Element::new("other", super::Preview(id)))
+            .unwrap();
+        let frame = other.tick_at(Duration::ZERO).unwrap().unwrap();
+        let mut texture = PertUiTexture::default();
+        app.world_mut()
+            .resource_scope(|world, mut gpu: Mut<PertUiGpuPresenter>| {
+                assert!(gpu.sync_frame(
+                    &frame,
+                    &mut texture,
+                    &mut world.resource_mut::<Assets<Image>>()
+                ));
+            });
+        app.update();
+        assert_eq!(
+            read_image(&mut app, texture.image().unwrap().clone()).0,
+            [0, 255, 0, 255]
+        );
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+        windows.single_mut(app.world_mut()).unwrap().visible = true;
+        app.update();
+        assert_eq!(drawn(&mut app).0, [0, 255, 0, 255]);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn removing_the_registry_unbinds_sources_until_restored() {
+        let mut app = app(UiRenderer::Automatic);
+        let red = source(&mut app, [255, 0, 0, 255]);
+        preview(&mut app, red);
+        app.update();
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+        let registry = app
+            .world_mut()
+            .remove_resource::<crate::PertUiExternalTextures>()
+            .unwrap();
+        assert_eq!(drawn(&mut app).0, [0, 0, 0, 255]);
+        app.insert_resource(registry);
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+        assert_eq!(
+            app.world().resource::<PertUiDiagnostics>().last_error(),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_failed_live_encode_waits_for_invalidation_and_recovers() {
+        use crate::{PertUiExternalTextures, TextureUpdate};
+        let mut app = app(UiRenderer::Automatic);
+        let red = source(&mut app, [255, 0, 0, 255]);
+        let id = preview(&mut app, red);
+        app.world_mut()
+            .resource_mut::<PertUiExternalTextures>()
+            .set_update(id, TextureUpdate::EveryFrame)
+            .unwrap();
+        app.update();
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+        let output = image(&app);
+        let resize = |app: &mut App, width| {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            images
+                .get_mut(&output)
+                .unwrap()
+                .texture_descriptor
+                .size
+                .width = width;
+        };
+        // Mismatched output dimensions fail the renderer's encode preflight.
+        resize(&mut app, 128);
+        for _ in 0..6 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<PertUiDiagnostics>().error_count(), 1);
+        app.world_mut()
+            .resource_mut::<PertUiExternalTextures>()
+            .mark_dirty(id)
+            .unwrap();
+        for _ in 0..6 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<PertUiDiagnostics>().error_count(), 2);
+        resize(&mut app, 64);
+        app.update();
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+        assert_eq!(app.world().resource::<PertUiDiagnostics>().error_count(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_feedback_loop_falls_back_once_and_recovers() {
+        use crate::PertUiExternalTextures;
+        let mut app = app(UiRenderer::Automatic);
+        let red = source(&mut app, [255, 0, 0, 255]);
+        let id = preview(&mut app, red.clone());
+        app.update();
+        let own = image(&app);
+        app.world_mut()
+            .resource_mut::<PertUiExternalTextures>()
+            .replace(id, own)
+            .unwrap();
+        assert_eq!(drawn(&mut app).0, [0, 0, 0, 255]);
+        assert_eq!(app.world().resource::<PertUiDiagnostics>().error_count(), 1);
+        app.world_mut()
+            .resource_mut::<PertUiExternalTextures>()
+            .replace(id, red)
+            .unwrap();
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+        assert_eq!(app.world().resource::<PertUiDiagnostics>().error_count(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_single_refresh_samples_the_current_camera_frame() {
+        use crate::{PertUiExternalTextures, TextureUpdate};
+        let mut app = app(UiRenderer::Automatic);
+        let target = source(&mut app, [0, 0, 0, 255]);
+        let id = preview(&mut app, target.clone());
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera2d,
+                Camera {
+                    clear_color: Color::srgb(1., 0., 0.).into(),
+                    ..default()
+                },
+                bevy::camera::RenderTarget::Image(target.into()),
+            ))
+            .id();
+        app.update();
+        let revision = app.world().resource::<PertUiTexture>().uploaded_revision();
+        // Warm up Bevy's camera pipeline before testing one-shot updates.
+        app.world_mut()
+            .resource_mut::<PertUiExternalTextures>()
+            .set_update(id, TextureUpdate::EveryFrame)
+            .unwrap();
+        for _ in 0..100 {
+            if drawn(&mut app).0 == [255, 0, 0, 255] {
+                break;
+            }
+        }
+        assert_eq!(drawn(&mut app).0, [255, 0, 0, 255]);
+        app.world_mut()
+            .get_mut::<Camera>(camera)
+            .unwrap()
+            .clear_color = Color::srgb(1., 1., 0.).into();
+        app.update();
+        assert_eq!(drawn(&mut app).0, [255, 255, 0, 255]);
+        app.world_mut()
+            .resource_mut::<PertUiExternalTextures>()
+            .set_update(id, TextureUpdate::OnRequest)
+            .unwrap();
+        app.world_mut()
+            .get_mut::<Camera>(camera)
+            .unwrap()
+            .clear_color = Color::srgb(0., 1., 0.).into();
+        assert_eq!(drawn(&mut app).0, [255, 255, 0, 255]);
+        // Blue is only submitted in the same frame as the one-shot UI draw.
+        // An early queue.submit would sample the preceding green frame.
+        app.world_mut()
+            .get_mut::<Camera>(camera)
+            .unwrap()
+            .clear_color = Color::srgb(0., 0., 1.).into();
+        app.world_mut()
+            .resource_mut::<PertUiExternalTextures>()
+            .mark_dirty(id)
+            .unwrap();
+        app.update();
+        assert_eq!(drawn(&mut app).0, [0, 0, 255, 255]);
+        assert_eq!(
+            app.world().resource::<PertUiTexture>().uploaded_revision(),
+            revision
+        );
+    }
+
     /// Nothing is read before the loss: Bevy's readback keeps buffers of the old
     /// device, and panics.
     #[test]
     #[ignore = "requires a GPU"]
     fn a_new_device_draws_the_scene_again_without_a_repaint() {
         let mut app = app(UiRenderer::Automatic);
-        mount(&mut app, pert_ui::Color::from_srgb8(255, 0, 0, 255));
+        let red = source(&mut app, [255, 0, 0, 255]);
+        preview(&mut app, red);
         app.update();
         app.insert_resource(RenderErrorHandler(|_, _, _| {
             RenderErrorPolicy::Recover(RenderCreation::default())

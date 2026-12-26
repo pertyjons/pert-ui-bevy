@@ -45,11 +45,60 @@ architecture and phased roadmap.
   window's cameras with premultiplied alpha. `pert-ui-cpu` fills the same texture
   from the main world as the fallback. `PertUiConfig::with_renderer` selects it.
 
+## A camera inside a UI panel
+
+Run `cargo run --example preview`. Resize the window and press Space to pause
+or resume the rotating cube. The [example](examples/preview/main.rs) uses a
+Bevy camera with an image target, a rounded clip and UI marks over the image.
+The application owns the camera and sizes its target in physical pixels.
+
+Register the target once in a Bevy system with
+`mut textures: ResMut<PertUiExternalTextures>`. Keep the returned ID in the
+component. In its paint method use a local logical rectangle.
+
+```rust
+// In the system that creates the camera target
+let id = textures.register(target.clone(), TextureUpdate::EveryFrame)?;
+
+// In the component's paint method
+painter.draw_external_texture(
+    self.id,
+    Rect::from_size(painter.size()),
+    ExternalTextureOptions::new().with_alpha(ExternalTextureAlpha::Opaque),
+);
+```
+
+- Use a single-sampled, filterable 2D color image with a sampleable view.
+  The example uses `Image::new_target_texture` with `Rgba8UnormSrgb`.
+  Use premultiplied alpha for transparent content.
+- The registry retains the handle. Use `replace` for another handle under
+  the same ID and `unregister` to release it. A recreated GPU texture or
+  view is rebound automatically, including after device recovery.
+- Choose `TextureUpdate::OnRequest` for occasional updates. Call
+  `mark_dirty(id)` when the camera or an upload changes pixels in place.
+  Switch policies with `set_update`. The app drives redraws in reactive mode.
+- `EveryFrame` encodes the whole referencing scene on each rendered frame
+  while the source is available. It reuses the prepared display list.
+  References in invisible layers count too. Pause the source or remove its
+  draw command when the panel closes.
+- A scene using external images draws after all cameras and before the
+  window composite. Keep UI that cameras must sample this frame in a separate
+  scene without external images. Avoid camera feedback loops. Chaining
+  two scenes that both use external images is unsupported. Their relative
+  order is unspecified, so the reader may cache the previous frame.
+- Hiding the primary window pauses only its UI texture. Other hosts can
+  keep drawing. After a GPU encode error, even a live scene waits for a new
+  UI frame, target or binding, or an explicit `mark_dirty`, before retrying.
+- The CPU presenter, an absent registry and unresolved images supply transparent black (opaque
+  black with `Opaque`). Unsupported GPU inputs and direct self-reference
+  also report errors in `PertUiDiagnostics`. There is no GPU readback.
+
 ## Quick check
 
 ```bash
 cargo run --example farseed      # star systems from numbers: a planet, a bridge with panels in the scene, a ship to fly, a galaxy map, a market, a ship and an about window
 cargo run --example cube         # a cube with panels on its sides that bend, color and spin it, lit in its color, and a frame rate gauge
+cargo run --example preview      # a 3D camera inside a rounded UI panel
 cargo test
 cargo clippy --all-targets
 ```

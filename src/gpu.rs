@@ -21,11 +21,16 @@ use bevy_render::render_resource::{Extent3d, TextureDimension, TextureFormat, Te
 /// `Option<ResMut<PertUiGpuPresenter>>`, with `PertUiCpuPresenter` as the
 /// fallback. One presenter serves any number of hosts and textures.
 ///
-/// The render world draws a scene once, before any camera, and again only when
-/// Bevy has recreated its texture. Errors there are reported in
+/// Ordinary scenes draw before the cameras on a new frame or recreated
+/// target. Scenes referencing [external images](crate::PertUiExternalTextures)
+/// draw after the cameras and can refresh without a new UI frame.
+/// The render world reports errors in
 /// [`crate::PertUiDiagnostics`].
 #[derive(Debug, Default, Resource)]
 pub struct PertUiGpuPresenter {
+    /// Only the primary window's UI follows its visibility. Other hosts
+    /// control when to submit their own frames.
+    pub(crate) hidden_primary: Option<AssetId<Image>>,
     /// Scenes the render world has not taken yet, at most one for each image.
     pending: Vec<(AssetId<Image>, PertUiFrame)>,
     /// Pipelines built while choosing the renderer, for the render world to take.
@@ -58,6 +63,7 @@ impl PertUiGpuPresenter {
     /// Sends `frame` to be drawn into `texture` if its revision is newer than
     /// [`PertUiTexture::uploaded_revision`].
     ///
+    /// Also sends the current revision when taking over from the CPU.
     /// Returns `true` if it was sent. Call it before `AssetEventSystems` in
     /// `PostUpdate` for the scene to be drawn in the same update. The image has
     /// no pixels in the main world.
@@ -73,7 +79,9 @@ impl PertUiGpuPresenter {
         texture: &mut PertUiTexture,
         images: &mut Assets<Image>,
     ) -> bool {
-        if texture.is_current(frame) {
+        // A browser can finish GPU startup after the CPU has already
+        // uploaded this revision. Send it once to the new presenter.
+        if texture.is_current(frame, crate::render::Presenter::Gpu) {
             return false;
         }
         let size = Extent3d {
@@ -89,7 +97,7 @@ impl PertUiGpuPresenter {
         };
         self.pending.retain(|(other, _)| *other != id);
         self.pending.push((id, frame.clone()));
-        texture.set_uploaded(frame);
+        texture.set_uploaded(frame, crate::render::Presenter::Gpu);
         true
     }
 }

@@ -13,7 +13,8 @@ python3 -m http.server --bind 127.0.0.1 -d apps/web-demos/dist 8080
 
 Then open <http://127.0.0.1:8080/>, the front page, which presents the plugin
 and links to the demos. `demo.html` starts Farseed, `demo.html?seed=1234` another of
-its star systems, and `demo.html?demo=cube` the other example. `dist/` uses relative
+its star systems, `demo.html?demo=cube` the cube and `demo.html?demo=preview` the
+camera panel. Press Space in the panel demo to pause or resume. `dist/` uses relative
 links only, so it can be served from any folder, for example by GitHub Pages.
 
 The module is about 31 MB, and 9.5 MB when the server compresses it with gzip. Python's

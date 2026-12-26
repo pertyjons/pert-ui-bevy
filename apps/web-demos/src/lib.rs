@@ -16,10 +16,14 @@ mod cube;
 #[expect(dead_code, reason = "`main` is the desktop entry point")]
 mod farseed;
 
+#[path = "../../../examples/preview/main.rs"]
+#[expect(dead_code, reason = "`main` is the desktop entry point")]
+mod preview;
+
 /// Starts the example `name` on the canvas matching the CSS selector `canvas`,
 /// which is resized with its parent element.
 ///
-/// `seed` is the star system `farseed` opens; `cube` ignores it.
+/// `seed` is the star system `farseed` opens; the other examples ignore it.
 ///
 /// Returns once the event loop has been handed to the browser. A page can start
 /// one demo; load the page again for another.
@@ -30,6 +34,7 @@ mod farseed;
 pub fn start(name: &str, canvas: String, seed: Option<u32>) -> Result<(), JsError> {
     let mut app = match name {
         "cube" => cube::app(),
+        "preview" => preview::app(),
         "farseed" => farseed::app(seed),
         _ => return Err(JsError::new(&format!("there is no example named {name:?}"))),
     };

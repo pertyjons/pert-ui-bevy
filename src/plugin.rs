@@ -8,7 +8,7 @@ use bevy_app::Startup;
 use bevy_app::{App, AppExit, Last, OnAppExitSystems, Plugin, PostUpdate, PreUpdate};
 #[cfg(any(feature = "cpu", feature = "gpu"))]
 use bevy_asset::{AssetEventSystems, Assets};
-#[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
+#[cfg(any(feature = "gpu", all(feature = "winit", not(target_arch = "wasm32"))))]
 use bevy_ecs::system::NonSend;
 use bevy_ecs::{
     change_detection::DetectChangesMut,
@@ -195,6 +195,7 @@ impl Plugin for PertUiPlugin {
         app.insert_non_send(host)
             .init_resource::<PertUiInputState>()
             .init_resource::<PertUiLatestFrame>()
+            .init_resource::<crate::PertUiExternalTextures>()
             .init_resource::<PertUiTexture>()
             .insert_resource(diagnostics)
             .insert_resource(PluginRuntimeOptions {
@@ -578,14 +579,21 @@ fn choose_gpu(
 
 #[cfg(feature = "gpu")]
 fn draw_with_gpu(
+    host: NonSend<PertUiHost>,
     latest: Res<PertUiLatestFrame>,
     mut texture: ResMut<PertUiTexture>,
     gpu: Option<ResMut<crate::PertUiGpuPresenter>>,
     images: Option<ResMut<Assets<Image>>>,
 ) {
-    if let (Some(frame), Some(mut gpu), Some(mut images)) = (latest.frame.as_ref(), gpu, images) {
+    let Some(mut gpu) = gpu else { return };
+    if let (Some(frame), Some(mut images)) = (latest.frame.as_ref(), images) {
         gpu.sync_frame(frame, &mut texture, &mut images);
     }
+    gpu.hidden_primary = if host.is_visible() {
+        None
+    } else {
+        texture.image().map(bevy_asset::Handle::id)
+    };
 }
 
 /// Draws unless the GPU does.

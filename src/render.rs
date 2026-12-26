@@ -96,6 +96,15 @@ impl PertUiLatestFrame {
     }
 }
 
+#[cfg(any(feature = "cpu", feature = "gpu"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Presenter {
+    #[cfg(feature = "cpu")]
+    Cpu,
+    #[cfg(feature = "gpu")]
+    Gpu,
+}
+
 /// Bevy [`Image`] handle of the texture a UI is drawn in, by the GPU or the CPU.
 ///
 /// Texture format is [`TextureFormat::Rgba8UnormSrgb`]. Pixels hold
@@ -105,6 +114,8 @@ impl PertUiLatestFrame {
 pub struct PertUiTexture {
     image: Option<Handle<Image>>,
     uploaded_revision: FrameRevision,
+    #[cfg(any(feature = "cpu", feature = "gpu"))]
+    presenter: Option<Presenter>,
 }
 
 impl PertUiTexture {
@@ -125,11 +136,13 @@ impl PertUiTexture {
 #[cfg(any(feature = "cpu", feature = "gpu"))]
 impl PertUiTexture {
     /// Whether the texture already shows `frame` or something newer.
-    pub(crate) fn is_current(&self, frame: &PertUiFrame) -> bool {
-        self.image.is_some() && frame.revision() <= self.uploaded_revision
+    pub(crate) fn is_current(&self, frame: &PertUiFrame, presenter: Presenter) -> bool {
+        frame.revision() < self.uploaded_revision
+            || (frame.revision() == self.uploaded_revision && self.presenter == Some(presenter))
     }
 
-    pub(crate) fn set_uploaded(&mut self, frame: &PertUiFrame) {
+    pub(crate) fn set_uploaded(&mut self, frame: &PertUiFrame, presenter: Presenter) {
+        self.presenter = Some(presenter);
         self.uploaded_revision = frame.revision();
     }
 
@@ -153,7 +166,8 @@ impl PertUiTexture {
 }
 
 /// Main-thread (`NonSend`) software rasterizer uploading damaged
-/// [`PertUiFrame`] snapshots into [`PertUiTexture`].
+/// [`PertUiFrame`] snapshots into [`PertUiTexture`]. External images sample
+/// transparent black, or black when drawn with opaque alpha.
 #[cfg(feature = "cpu")]
 pub struct PertUiCpuPresenter {
     renderer: pert_ui::cpu::CpuRenderer,
@@ -201,10 +215,12 @@ impl PertUiCpuPresenter {
         texture: &mut PertUiTexture,
         images: &mut Assets<Image>,
     ) -> Result<bool, crate::PertUiBevyError> {
-        if texture.is_current(frame) {
+        if texture.is_current(frame, Presenter::Cpu) {
             return Ok(false);
         }
-        let rendered = self.renderer.render(frame.scene())?;
+        let rendered = self
+            .renderer
+            .render_with_external_textures(frame.scene(), &Black)?;
         let image = Image::new(
             Extent3d {
                 width: rendered.width(),
@@ -217,7 +233,22 @@ impl PertUiCpuPresenter {
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
         );
         texture.replace_image(image, images);
-        texture.set_uploaded(frame);
+        texture.set_uploaded(frame, Presenter::Cpu);
         Ok(true)
+    }
+}
+
+/// Camera pixels live on the GPU. Keep the rest of the CPU scene drawable.
+#[cfg(feature = "cpu")]
+struct Black;
+
+#[cfg(feature = "cpu")]
+impl pert_ui::cpu::ExternalTextureResolver for Black {
+    fn resolve(
+        &self,
+        _: pert_ui::ExternalTextureId,
+    ) -> Option<pert_ui::cpu::ExternalTextureSnapshot<'_>> {
+        // A rejected snapshot is reported as an unresolved texture by the renderer.
+        pert_ui::cpu::ExternalTextureSnapshot::from_premultiplied_srgba8(1, 1, &[0; 4]).ok()
     }
 }

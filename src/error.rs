@@ -6,6 +6,15 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PertUiBevyError {
+    /// The registry cannot issue another unique texture ID.
+    #[error("external texture IDs exhausted")]
+    TextureIdsExhausted,
+    /// A texture was used after removal or never registered.
+    #[error("unknown external texture {0:?}")]
+    UnknownTexture(pert_ui::ExternalTextureId),
+    /// A texture cannot be invalidated again.
+    #[error("content revisions exhausted for {0:?}")]
+    TextureRevisionExhausted(pert_ui::ExternalTextureId),
     /// A `pert-ui` runtime operation failed.
     #[error(transparent)]
     Runtime(#[from] pert_ui::RuntimeError),

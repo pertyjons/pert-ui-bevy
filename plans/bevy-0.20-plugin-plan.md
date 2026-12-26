@@ -254,6 +254,36 @@ time of an app update, and that including the wait for the GPU to finish.
    multi-camera non-duplication, DPI/fractional scale resize, and CPU/GPU
    visual parity.
 
+#### External images in the window overlay
+
+Implemented in 0.8.0 with pert-ui 0.3.213. The host retains image handles in
+`PertUiExternalTextures`. Extraction copies asset IDs, refresh policies and
+content revisions. The GPU renderer reports the dependencies of each prepared
+scene through `referenced_external_textures()`. Scenes without references
+keep their early pass, including the cube and Farseed's bridge.
+
+Scenes with references encode after `camera_driver` and before the composite
+in `PendingCommandBuffers`. Tokens are acknowledged after submission.
+A source update can therefore refresh the UI texture without advancing the UI
+paint revision. CPU presentation uses a black substitute. The preview example
+also demonstrates resize and switching to on-demand refresh while paused.
+Only the primary target pauses when its window is hidden. Removing the
+registry clears extracted sources. A failed late pass waits for a change to
+the scene, target, binding or content revision. Chaining two late passes
+is unsupported because there is no ordering between their outputs.
+
+A local probe on an Intel UHD 770 (Linux, Vulkan, development build) timed
+100 app updates per mode after 10 warmups, waiting for the GPU each time.
+It drew one image over a full UI target with a small opaque mark, without a
+camera or window presentation. In two runs the median increase over cached
+updates was 0.74–0.78 ms at 1280 × 800 and 4.47–4.79 ms at 3840 × 2160.
+Real panels also pay for their camera, UI complexity and final composition.
+
+Farseed's About window could replace its moving camera viewport and
+sub-view projection with an image sized to the opening. Its crawl would
+then require a full overlay pass per frame and a separate CPU fallback to
+keep the text readable. The existing example retains its viewport.
+
 ### Phase 4 — Complete desktop host features
 
 1. **Multi-window detach/redock:** map `NativeWindowId` ↔ Bevy `Window`

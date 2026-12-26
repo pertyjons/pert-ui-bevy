@@ -11,6 +11,7 @@
 mod clipboard;
 mod config;
 mod error;
+mod external;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod host;
@@ -26,6 +27,7 @@ mod wake;
 
 pub use config::{BackgroundPolicy, PertUiConfig, UiRenderer};
 pub use error::PertUiBevyError;
+pub use external::{PertUiExternalTextures, TextureUpdate};
 #[cfg(feature = "gpu")]
 pub use gpu::PertUiGpuPresenter;
 pub use host::{MAX_SETTLE_FLUSHES, PertUiHost};
@@ -34,6 +36,21 @@ pub use plugin::{PertUiDiagnostics, PertUiPlugin, PertUiSystems};
 #[cfg(feature = "cpu")]
 pub use render::PertUiCpuPresenter;
 pub use render::{FrameRevision, PertUiFrame, PertUiLatestFrame, PertUiTexture};
+
+#[cfg(any(
+    feature = "present",
+    all(
+        feature = "gpu",
+        any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos",
+            target_arch = "wasm32"
+        )
+    )
+))]
+#[derive(bevy_ecs::schedule::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct DrawExternalScenes;
 
 // Compile-time guarantee that `DisplayList` and `PertUiFrame` can cross from
 // Bevy's `MainWorld` into `RenderApp` during `ExtractSchedule`.

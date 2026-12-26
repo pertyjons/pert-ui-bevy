@@ -50,7 +50,9 @@ Per-frame data flow, wired in `src/plugin.rs`:
    `Flush`, the next UI deadline goes to the wake thread (`src/wake.rs`).
 3. `Last`: runtime shutdown on `AppExit`, with `Drop` as the fallback.
 4. `RenderApp`: `src/gpu/scenes.rs` (feature `gpu`) draws new scenes into their
-   textures before any camera. `src/present.rs` (feature `present`) blits the texture onto the
+   textures before any camera, except scenes referencing external images.
+   Those draw after `camera_driver` in Bevy's pending command buffers, before
+   the final composite. `src/present.rs` (feature `present`) blits the texture onto the
    primary window's camera output, once per frame after `camera_driver`.
 
 Only the primary window is handled, and it needs a camera, since Bevy presents
@@ -69,7 +71,8 @@ deliberately not supported, so report it as an error and add no workaround.
   `PertUiFrame` (`Arc<DisplayList>` plus revision) is asserted `Send + Sync` in
   `src/lib.rs`, since the GPU renderer takes it there.
 - **Revision gating:** the revision increases only on an actual paint, and
-  downstream stages skip an unchanged revision. A static UI must cost no repaint
+  downstream stages reuse an unchanged revision. External image updates can
+  re-encode a prepared scene without repainting. A static UI must cost no repaint
   or upload.
 - **Bounded settling:** `paint()` can return `PendingUpdates`; `tick_at` reflushes
   at most `MAX_SETTLE_FLUSHES` times.
@@ -183,6 +186,7 @@ cargo test host_paints_only_when_damaged    # single test, by name substring
 cargo test --example farseed                # the tests of that example; also cube
 cargo run --example farseed                 # the showcase; -- 1234 --1984 --bridge, --flight, --galaxy, --market, --ship, --about
 cargo test gpu -- --ignored                 # needs a GPU: device, size, and the picture against the CPU's
+cargo run --example preview                 # a camera inside the UI
 cargo run --example cube                    # panels on the sides of the cube they edit
 PERT_UI_SCREENSHOT=/path/ui.png cargo run --example cube   # save and exit; also farseed
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps

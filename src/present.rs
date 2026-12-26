@@ -72,6 +72,7 @@ pub(crate) fn add_composite_pass(render_app: &mut SubApp) {
             RenderGraph,
             composite_ui
                 .in_set(RenderGraphSystems::Render)
+                .after(crate::DrawExternalScenes)
                 .after(camera_driver),
         );
 }
