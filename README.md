@@ -103,6 +103,12 @@ cargo test
 cargo clippy --all-targets
 ```
 
+Run `cargo run --example farseed -- --market` and select a good to see its price
+history. The plot fits its margins to the labels and legend so the latest day
+reaches the right edge. In the cube demo, the needle glides between readings
+while the text shows the latest frame rate and mean frame time, even above
+120 fps.
+
 The same examples run in a browser; see
 [apps/web-demos](apps/web-demos/README.md) for how to build them and what is
 missing there.

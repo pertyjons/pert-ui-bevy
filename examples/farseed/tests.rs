@@ -366,6 +366,17 @@ fn goods_are_bought_and_sold_on_the_market_page() {
         Some(Good::Grain.label())
     );
     let before = console.trader.get().unwrap();
+    // The price history reaches the right edge, including the latest day.
+    let plot = find(
+        &driver,
+        &format!("{} {}", Good::Grain.label(), before.day().get()),
+    );
+    let bounds = driver.runtime().bounds(&plot).unwrap().unwrap();
+    let right = bounds.x() + bounds.width() - 1.0;
+    let middle = bounds.y() + bounds.height() / 2.0;
+    driver.click_at(Point::new(right, middle).unwrap()).unwrap();
+    assert_eq!(driver.runtime().focused(), Some(plot));
+
     let asked = price(survey.seed, survey.economy, Good::Grain, before.day());
     let buy = find(&driver, "buy");
     driver.click(&buy).unwrap();

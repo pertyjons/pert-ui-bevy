@@ -304,6 +304,8 @@ and surface they edit. They are one `PertUiHost` in one texture. A ray is tested
 against the same bent grid as the mesh, so controls are hit where they are seen, and
 a drag is followed on the cube as it was at the press. The keyboard does not reach
 the panels. Their own theme follows the color of the cube.
+The HUD uses the dial and readout from `pert-ui-extras` 0.3.219 for frame rate
+and frame time. Only the needle interpolates between readings.
 
 ### Farseed, the showcase demo
 
@@ -318,7 +320,8 @@ trading games, but on no names, texts or designs from one.
       or number, jump range, and a route that need not be the shortest.
 - [x] Market view: prices that follow economy and day, a sortable table with
       trends, comparison with the destination from the galaxy view, and a hold.
-      Thirty goods under six headings that fold.
+      Thirty goods under six headings that fold. The price history uses fitted
+      plot gutters from `pert-ui-extras` 0.3.219.
 - [x] Own typefaces: Michroma, Chakra Petch and Share Tech Mono, built in.
 - [x] Ship view: a drawing that follows the equipment, four kinds of equipment
       in four marks, and a rank from new systems and profit.

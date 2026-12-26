@@ -1,13 +1,13 @@
 //! How many frames the example shows each second, as a number and on a gauge.
 
 use pert_ui::{
-    ApplicationError, ColorRole, Element, ParameterSpec, Runtime, RuntimeError, TextStyle,
+    ApplicationError, ColorRole, Element, ParameterSpec, Runtime, RuntimeError,
     live::{
         Capacity, Delivery, PublishOutcome, SeriesConfig, SeriesEndpoint, Timestamp, series_bridge,
     },
-    prelude::{Align, Column, Container, IntoElement, Label, Row, Signal, Size},
+    prelude::{Container, IntoElement, Size},
 };
-use pert_ui_extras::Gauge;
+use pert_ui_extras::{Gauge, GaugeStyle};
 use std::time::Duration;
 
 /// How long frames are counted for each reading.
@@ -39,8 +39,6 @@ impl Count {
 /// The main thread's end of the panel.
 pub(crate) struct Rate {
     count: Count,
-    number: Signal<String>,
-    time: Signal<String>,
     gauge: SeriesEndpoint<f32>,
     readings: u64,
 }
@@ -56,25 +54,25 @@ impl Rate {
             (scale.normalize(&30.0)?, ColorRole::Warning),
             (scale.normalize(&50.0)?, ColorRole::Success),
         ];
-        let shown = Gauge::new(source, scale).bands(bands);
+        let shown = Gauge::new(source, scale)
+            .bands(bands)
+            .style(GaugeStyle::Dial)
+            .glide(Duration::from_millis(180))
+            .readout(|fps| {
+                // The gauge also formats the zero endpoint of the scale.
+                if fps == 0.0 {
+                    "0".to_owned()
+                } else {
+                    format!("{fps:.0} fps  {:.1} ms", 1000.0 / fps)
+                }
+            });
         let rate = Self {
             count: Count::default(),
-            number: ui.signal("– fps".to_owned()),
-            time: ui.signal("– ms".to_owned()),
             gauge,
             readings: 0,
         };
-        let text =
-            |signal: &Signal<String>| Label::new(signal.read_only()).style(TextStyle::Monospace);
-        let texts = Row::new([
-            text(&rate.number).key("number"),
-            Element::spacer("space"),
-            text(&rate.time).key("time"),
-        ]);
-        let shown = Container::new(shown.key("gauge")).preferred_size(Size::new(150.0, 24.0)?);
-        let content = Column::new([texts.key("texts"), shown.key("scale")])
-            .align(Align::Stretch)
-            .gap(4);
+        let content = Container::new(shown.key("gauge").with_pass_through(true))
+            .preferred_size(Size::new(150.0, 98.0)?);
         Ok((rate, content.key("rate")))
     }
 
@@ -84,8 +82,6 @@ impl Rate {
             return Ok(());
         };
         let seconds = mean.as_secs_f32();
-        self.number.set(format!("{:.0} fps", 1.0 / seconds))?;
-        self.time.set(format!("{:.1} ms", seconds * 1000.0))?;
         self.readings += 1;
         let outcome = self
             .gauge

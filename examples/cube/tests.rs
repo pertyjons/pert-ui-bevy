@@ -241,6 +241,34 @@ fn the_overlay_stays_in_the_corners_of_any_window() {
 }
 
 #[test]
+fn the_dial_reports_frame_time_even_above_its_scale() {
+    let mut host = PertUiHost::new(FontSource::none());
+    theme::write(host.runtime()).unwrap();
+    host.sync_viewport(800, 600, 1.0).unwrap();
+    let (mut rate, overlay) = overlay(host.runtime_mut()).unwrap();
+    let root = host.mount_tree(overlay).unwrap();
+    host.tick_at(Duration::ZERO).unwrap();
+    let frame = Duration::from_millis(5);
+    // Allow the polled series to deliver the reading on a later frame.
+    for index in 1..=110 {
+        rate.count(frame).unwrap();
+        host.tick_at(frame * index).unwrap();
+    }
+    let gauge = host
+        .runtime()
+        .find_descendant(&root, "gauge")
+        .unwrap()
+        .unwrap();
+    let driver = pert_ui::testing::Driver::new(host.runtime_mut());
+    assert_eq!(
+        driver.semantics(&gauge).unwrap().value,
+        Some(pert_ui::SemanticValue::Text(
+            "200 fps  5.0 ms (current)".into()
+        ))
+    );
+}
+
+#[test]
 fn a_reading_is_the_mean_of_half_a_second() {
     let mut count = Count::default();
     let times = [10, 30].map(Duration::from_millis);

@@ -464,6 +464,7 @@ fn price_chart(board: &Board, good: Good) -> Result<Plot, Box<dyn std::error::Er
         PlotAxis::linear(floor, high + room)?,
         series,
     )?
+    .fit_gutters(true)
     .x_style(PlotAxisStyle::default().grid(false))
     .y_style(PlotAxisStyle::default().title(format!("{}, cr", good.label()))))
 }
