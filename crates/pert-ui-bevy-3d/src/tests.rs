@@ -959,3 +959,13 @@ fn an_external_texture_follows_its_image() {
     let modified = |event: &AssetEvent<_>| matches!(event, AssetEvent::Modified { .. });
     assert!(cursor.read(changes).any(modified));
 }
+
+#[test]
+fn another_pointer_works_while_the_mouse_is_away() {
+    let (mut app, _, _, model) = typing();
+    let on_button = Vec3::new(60.0, -10.0, 12.0);
+    for kind in [PointerKind::Move, PRESS, RELEASE] {
+        point(&mut app, "add", on_button, kind);
+    }
+    assert_eq!(model.clicks.get().unwrap(), 1);
+}

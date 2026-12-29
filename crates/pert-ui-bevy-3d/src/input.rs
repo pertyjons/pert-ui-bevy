@@ -185,7 +185,7 @@ fn follow(
     memory.fresh = memory.fresh.saturating_sub(1);
     // Beside the view, a drag goes on from where it was seen last.
     let last = memory.ray.filter(|_| pointer.is_held());
-    memory.ray = ray.or(last);
+    let was_here = std::mem::replace(&mut memory.ray, ray.or(last)).is_some();
     let Some(ray) = memory.ray else {
         mouse.wheel.clear();
         for event in mouse.buttons.read() {
@@ -193,7 +193,8 @@ fn follow(
             memory.outside.retain(|held| *held != button);
         }
         memory.inside = false;
-        return pointer.leave();
+        // Once, since the application can have a pointer of its own.
+        return if was_here { pointer.leave() } else { Ok(()) };
     };
     if moved || !mouse.buttons.is_empty() || !mouse.wheel.is_empty() {
         memory.inside = claims(pointer, ray, PointerKind::Move)?;
