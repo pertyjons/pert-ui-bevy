@@ -42,29 +42,80 @@ pub(crate) struct Node {
 pub(crate) struct Tree {
     nodes: Vec<Node>,
     places: HashMap<ComponentId, usize>,
+    /// What all components are, also those without a place.
+    kinds: HashMap<u64, Kind>,
+}
+
+/// What a component is. It says so slowly, so it is only asked when it is new, is
+/// shown again or has another parent.
+#[derive(Clone, Copy, Debug)]
+struct Kind {
+    visible: bool,
+    parent: Option<u64>,
+    role: Option<SemanticRole>,
+    /// Whether it is a popup, a menu or a dialog.
+    surface: bool,
+}
+
+impl Kind {
+    fn new(component: &ComponentInspection) -> Self {
+        let details = &component.details;
+        // The runtime names the layer of a component above the others.
+        let layer = details.properties.get("presentation_layer");
+        Self {
+            visible: component.visible,
+            parent: component.presentation_parent,
+            role: details.semantics.as_ref().map(|semantics| semantics.role),
+            surface: matches!(layer, Some(InspectValue::Text(_))),
+        }
+    }
+
+    fn holds_for(&self, component: &ComponentInspection) -> bool {
+        (self.visible || !component.visible) && self.parent == component.presentation_parent
+    }
 }
 
 impl Tree {
-    /// Reads the components of the only window that a host has.
-    pub(crate) fn read(runtime: &Runtime) -> Self {
+    /// Reads the components of the only window that a host has. `before` is what
+    /// was read from the same host the last time.
+    pub(crate) fn read(runtime: &Runtime, before: &Self) -> Self {
         let windows = runtime.query(&InspectionQuery::new().windows()).windows;
         let Some(window) = windows.iter().flatten().next() else {
             return Self::default();
         };
         let query = InspectionQuery::components(Selector::window(window.id));
-        let found = runtime.query(&query.detail(Detail::Full)).components;
+        let found = runtime.query(&query.clone().detail(Detail::Geometry));
+        let mut found = found.components;
+        let known = |component: &ComponentInspection| {
+            let kind = before.kinds.get(&component.id);
+            kind.is_some_and(|kind| kind.holds_for(component))
+        };
+        let kinds: HashMap<u64, Kind> = if found.iter().all(known) {
+            let kept = found.iter().filter_map(|component| {
+                let kind = before.kinds.get(&component.id)?;
+                let visible = component.visible;
+                Some((component.id, Kind { visible, ..*kind }))
+            });
+            kept.collect()
+        } else {
+            found = runtime.query(&query.detail(Detail::Full)).components;
+            let all = found.iter();
+            all.map(|component| (component.id, Kind::new(component)))
+                .collect()
+        };
         let by_id: HashMap<u64, &ComponentInspection> = found
             .iter()
             .map(|component| (component.id, component))
             .collect();
         let nodes: Vec<Node> = found
             .iter()
-            .filter_map(|component| Node::new(component, &by_id))
+            .filter_map(|component| Node::new(component, &by_id, &kinds))
             .collect();
         let places = nodes.iter().enumerate();
         Self {
             places: places.map(|(place, node)| (node.id, place)).collect(),
             nodes,
+            kinds,
         }
     }
 
@@ -106,9 +157,10 @@ impl Node {
     fn new(
         component: &ComponentInspection,
         by_id: &HashMap<u64, &ComponentInspection>,
+        kinds: &HashMap<u64, Kind>,
     ) -> Option<Self> {
-        let role =
-            |component: &ComponentInspection| component.details.semantics.as_ref().map(|s| s.role);
+        let kind = |component: &ComponentInspection| kinds.get(&component.id);
+        let role = |component: &ComponentInspection| kind(component)?.role;
         let shown = |component: &ComponentInspection| {
             component
                 .details
@@ -123,11 +175,7 @@ impl Node {
             })
         };
         let surfaces = around()
-            .filter(|component| {
-                // The runtime names the layer of a component above the others.
-                let layer = component.details.properties.get("presentation_layer");
-                matches!(layer, Some(InspectValue::Text(_)))
-            })
+            .filter(|component| kind(component).is_some_and(|kind| kind.surface))
             .count();
         let parent = around().skip(1).find(|outer| shown(outer).is_some());
         Some(Self {

@@ -203,7 +203,7 @@ pub(crate) fn sync(
     shown.ui = Some(ui.identity().clone());
 
     shown.externals.clear();
-    let tree = Tree::read(ui.host().runtime());
+    let tree = Tree::read(ui.host().runtime(), &ui.tree);
     let mut builder = Builder {
         scene: frame.scene(),
         tree: &tree,
