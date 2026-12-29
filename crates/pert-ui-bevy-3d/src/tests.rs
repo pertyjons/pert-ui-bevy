@@ -1,10 +1,13 @@
 use crate::{
-    PertUiSolidPlugin, SolidCanvas, SolidDiagnostics, SolidLayout, SolidPointer, SolidStats,
-    SolidUi, SolidWidget, material::SolidMaterial, sync::SolidPiece,
+    PertUiSolidPlugin, SolidCamera, SolidCanvas, SolidDiagnostics, SolidInputState, SolidLayout,
+    SolidPointer, SolidStats, SolidUi, SolidWidget, material::SolidMaterial, sync::SolidPiece,
 };
 use bevy_app::App;
 use bevy_asset::{AssetApp, AssetPlugin, Assets};
-use bevy_camera::visibility::VisibilityPlugin;
+use bevy_camera::{
+    Camera, CameraProjection, PerspectiveProjection, RenderTarget, RenderTargetInfo,
+    visibility::VisibilityPlugin,
+};
 use bevy_ecs::{
     hierarchy::ChildOf,
     name::Name,
@@ -12,7 +15,12 @@ use bevy_ecs::{
     system::RunSystemOnce,
 };
 use bevy_image::Image;
-use bevy_math::{Dir3, Quat, Vec3};
+use bevy_input::{
+    ButtonState,
+    keyboard::{Key, KeyCode as BevyKey, KeyboardInput},
+    mouse::{MouseButton, MouseButtonInput},
+};
+use bevy_math::{Dir3, Quat, UVec2, Vec2, Vec3};
 use bevy_mesh::{Mesh, Mesh3d};
 use bevy_pbr::{Material, MeshMaterial3d};
 use bevy_shape::Ray3d;
@@ -20,6 +28,8 @@ use bevy_transform::{
     TransformPlugin,
     components::{GlobalTransform, Transform},
 };
+use bevy_window::{CursorIcon, Ime, PrimaryWindow, Window};
+use pert_ui::host::HostIntegration;
 use pert_ui::{
     ApplicationError, FontData, FontSource, Gradient, Parameter, ParameterHost, ParameterId,
     ParameterSpec, PointerButton, PointerDispatch, PointerKind, Runtime, RuntimeError, Select,
@@ -95,7 +105,7 @@ fn app() -> (App, Model) {
     (show(host), model)
 }
 
-fn show(host: PertUiHost) -> App {
+fn show(ui: impl Into<SolidUi>) -> App {
     let mut app = App::new();
     app.add_plugins((
         bevy_app::TaskPoolPlugin::default(),
@@ -108,7 +118,7 @@ fn show(host: PertUiHost) -> App {
     .init_asset::<Mesh>()
     .init_asset::<bevy_mesh::skinning::SkinnedMeshInverseBindposes>()
     .init_asset::<Image>()
-    .insert_non_send(SolidUi::new(host));
+    .insert_non_send(ui.into());
     let canvas = Transform::from_xyz(3.0, -2.0, 1.0)
         .with_rotation(Quat::from_rotation_y(-0.6) * Quat::from_rotation_x(0.4))
         .with_scale(Vec3::splat(0.01));
@@ -423,4 +433,388 @@ fn blended_things_are_drawn_from_the_bottom() {
         apart.min_by(f32::total_cmp).unwrap() > 200.0 * 0.01,
         "{orders:?}"
     );
+}
+
+/// A window with a camera that looks straight at the canvas, and `ui` in it.
+fn seen(ui: SolidUi) -> (App, Entity) {
+    let mut app = show(ui);
+    let world = app.world_mut();
+    let window = Window {
+        resolution: (800, 600).into(),
+        ..Window::default()
+    };
+    let window = world.spawn((window, PrimaryWindow)).id();
+    let mut camera = Camera::default();
+    camera.computed.target_info = Some(RenderTargetInfo {
+        physical_size: UVec2::new(800, 600),
+        scale_factor: 1.0,
+    });
+    let lens = PerspectiveProjection {
+        aspect_ratio: 800.0 / 600.0,
+        ..PerspectiveProjection::default()
+    };
+    camera.computed.clip_from_view = lens.get_clip_from_view();
+    let mut canvases = world.query_filtered::<Entity, With<SolidCanvas>>();
+    let canvas = canvases.single(world).unwrap();
+    // The interface is 4 by 3 units.
+    let place = Transform::from_xyz(-2.0, 1.5, 0.0).with_scale(Vec3::splat(0.01));
+    world.entity_mut(canvas).insert(place);
+    world.spawn((
+        SolidCamera,
+        camera,
+        RenderTarget::default(),
+        Transform::from_xyz(0.0, 0.0, 6.0),
+    ));
+    app.update();
+    app.update();
+    (app, window)
+}
+
+/// Puts the mouse over the middle of a component.
+fn aim(app: &mut App, window: Entity, key: &str) {
+    let entity = widget(app, key);
+    let world = app.world_mut();
+    let id = world.get::<SolidWidget>(entity).unwrap().id;
+    let area = world.non_send::<SolidUi>().tree.get(id).unwrap().area;
+    let place = *world.get::<GlobalTransform>(entity).unwrap();
+    let target = place.transform_point(Vec3::new(area[2] / 2.0, area[3] / -2.0, 8.0));
+    let mut cameras = world.query::<(&Camera, &GlobalTransform)>();
+    let (camera, eye) = cameras.single(world).unwrap();
+    let at = camera.world_to_viewport(eye, target).unwrap();
+    let mut window = world.get_mut::<Window>(window).unwrap();
+    window.set_cursor_position(Some(at));
+}
+
+fn mouse(app: &mut App, window: Entity, state: ButtonState) {
+    let button = MouseButton::Left;
+    app.world_mut().write_message(MouseButtonInput {
+        button,
+        state,
+        window,
+    });
+}
+
+fn key(app: &mut App, window: Entity, code: BevyKey, logical: Key, state: ButtonState) {
+    let text = match &logical {
+        Key::Character(text) => Some(text.clone()),
+        _ => None,
+    };
+    app.world_mut().write_message(KeyboardInput {
+        key_code: code,
+        logical_key: logical,
+        state,
+        text,
+        repeat: false,
+        window,
+    });
+}
+
+fn input_state(app: &App) -> SolidInputState {
+    *app.world().resource::<SolidInputState>()
+}
+
+/// A text field beside the ordinary test interface.
+fn typing() -> (App, Entity, Signal<String>, Model) {
+    let mut host = PertUiHost::new(fonts());
+    host.sync_viewport(400, 300, 1.0).unwrap();
+    let (tree, model) = describe(host.runtime_mut());
+    let text = host.runtime().signal(String::new());
+    let field = pert_ui::TextField::new(text.clone()).key("field");
+    let both = Column::new([field, tree]).key("both");
+    host.mount_tree(both).unwrap();
+    let (app, window) = seen(SolidUi::new(host));
+    (app, window, text, model)
+}
+
+fn click(app: &mut App, window: Entity, key: &str) {
+    aim(app, window, key);
+    mouse(app, window, ButtonState::Pressed);
+    app.update();
+    mouse(app, window, ButtonState::Released);
+    app.update();
+}
+
+#[test]
+fn a_camera_brings_the_mouse_of_its_window() {
+    let (mut app, window, _, model) = typing();
+    assert!(!input_state(&app).wants_pointer());
+    click(&mut app, window, "add");
+    assert_eq!(model.clicks.get().unwrap(), 1);
+    assert!(input_state(&app).wants_pointer());
+    assert!(app.world().get::<CursorIcon>(window).is_some());
+    stats(&app);
+}
+
+#[test]
+fn a_press_beside_the_interface_belongs_to_the_application_until_release() {
+    let (mut app, window, _, model) = typing();
+    click(&mut app, window, "field");
+    assert!(input_state(&app).wants_keyboard());
+    let mut place = app.world_mut().get_mut::<Window>(window).unwrap();
+    place.set_cursor_position(Some(Vec2::new(2.0, 2.0)));
+    mouse(&mut app, window, ButtonState::Pressed);
+    app.update();
+    assert!(!input_state(&app).wants_keyboard());
+    aim(&mut app, window, "add");
+    app.update();
+    assert!(!input_state(&app).wants_pointer());
+    mouse(&mut app, window, ButtonState::Released);
+    app.update();
+    assert_eq!(model.clicks.get().unwrap(), 0);
+    app.update();
+    assert!(input_state(&app).wants_pointer());
+}
+
+#[test]
+fn keys_and_shortcuts_reach_the_field_that_was_clicked() {
+    use ButtonState::{Pressed, Released};
+    let (mut app, window, text, _model) = typing();
+    let (a, b) = (Key::Character("a".into()), Key::Character("b".into()));
+    // Nothing has the keyboard yet.
+    key(&mut app, window, BevyKey::KeyA, a.clone(), Pressed);
+    key(&mut app, window, BevyKey::KeyA, a.clone(), Released);
+    app.update();
+    click(&mut app, window, "field");
+    assert!(input_state(&app).text_input_active());
+    assert!(app.world().get::<Window>(window).unwrap().ime_enabled);
+    for (code, logical) in [(BevyKey::KeyA, a.clone()), (BevyKey::KeyB, b.clone())] {
+        key(&mut app, window, code, logical.clone(), Pressed);
+        key(&mut app, window, code, logical, Released);
+    }
+    app.update();
+    assert_eq!(text.get().unwrap(), "ab");
+    // Selects everything, so that the next letter replaces it.
+    key(
+        &mut app,
+        window,
+        BevyKey::ControlLeft,
+        Key::Control,
+        Pressed,
+    );
+    app.update();
+    key(&mut app, window, BevyKey::KeyA, a.clone(), Pressed);
+    key(&mut app, window, BevyKey::KeyA, a, Released);
+    key(
+        &mut app,
+        window,
+        BevyKey::ControlLeft,
+        Key::Control,
+        Released,
+    );
+    app.update();
+    key(&mut app, window, BevyKey::KeyB, b, Pressed);
+    app.update();
+    assert_eq!(text.get().unwrap(), "b");
+    stats(&app);
+}
+
+#[test]
+fn keys_of_another_window_are_not_for_the_interface() {
+    let (mut app, window, text, _model) = typing();
+    click(&mut app, window, "field");
+    let other = app.world_mut().spawn(Window::default()).id();
+    let letter = Key::Character("a".into());
+    key(&mut app, other, BevyKey::KeyA, letter, ButtonState::Pressed);
+    app.update();
+    assert_eq!(text.get().unwrap(), "");
+}
+
+#[test]
+fn an_input_method_composes_and_commits() {
+    let (mut app, window, text, _model) = typing();
+    click(&mut app, window, "field");
+    let preedit = |value: &str| Ime::Preedit {
+        window,
+        value: value.into(),
+        cursor: Some((value.len(), value.len())),
+    };
+    app.world_mut().write_message(preedit("に"));
+    app.update();
+    assert_eq!(text.get().unwrap(), "");
+    app.world_mut().write_message(preedit(""));
+    app.world_mut().write_message(Ime::Commit {
+        window,
+        value: "日".into(),
+    });
+    app.update();
+    assert_eq!(text.get().unwrap(), "日");
+    stats(&app);
+}
+
+#[test]
+fn a_composition_that_lost_its_field_is_reset() {
+    let (mut app, window, _, _model) = typing();
+    click(&mut app, window, "field");
+    app.world_mut().write_message(Ime::Preedit {
+        window,
+        value: "に".into(),
+        cursor: None,
+    });
+    app.update();
+    let mut place = app.world_mut().get_mut::<Window>(window).unwrap();
+    place.set_cursor_position(Some(Vec2::new(2.0, 2.0)));
+    mouse(&mut app, window, ButtonState::Pressed);
+    app.update();
+    assert!(!app.world().get::<Window>(window).unwrap().ime_enabled);
+    assert!(app.world().non_send::<SolidUi>().composing.is_none());
+}
+
+#[test]
+fn a_drag_that_leaves_does_not_lock_the_pointer() {
+    let (mut app, model) = app();
+    let handle = Vec3::new(80.0, -10.0, 8.0);
+    point(&mut app, "slider", handle, PointerKind::Move);
+    point(&mut app, "slider", handle, PRESS);
+    let leave = |mut pointer: SolidPointer| pointer.leave();
+    app.world_mut().run_system_once(leave).unwrap().unwrap();
+    let before = model.level.snapshot().get().unwrap().effective;
+    let further = Vec3::new(20.0, -10.0, 8.0);
+    point(&mut app, "slider", further, PointerKind::Move);
+    let after = model.level.snapshot().get().unwrap().effective;
+    assert!((after - before).abs() < 0.01, "{before} to {after}");
+    let on_button = Vec3::new(60.0, -10.0, 12.0);
+    for kind in [PointerKind::Move, PRESS, RELEASE] {
+        point(&mut app, "add", on_button, kind);
+    }
+    assert_eq!(model.clicks.get().unwrap(), 1);
+}
+
+#[test]
+fn a_drag_lasts_until_the_last_button_is_released() {
+    let (mut app, _model) = app();
+    let (handle, outside) = (Vec3::new(80.0, -10.0, 8.0), Vec3::new(2_000.0, -700.0, 8.0));
+    let other = PointerButton::Secondary;
+    point(&mut app, "slider", handle, PointerKind::Move);
+    point(&mut app, "slider", handle, PRESS);
+    point(&mut app, "slider", handle, PointerKind::Press(other));
+    point(&mut app, "slider", handle, RELEASE);
+    let claimed = |app: &App| {
+        let ui = app.world().non_send::<SolidUi>();
+        ui.host()
+            .runtime()
+            .interaction_state()
+            .pointer_buttons_claimed
+    };
+    if claimed(&app) {
+        assert!(point(&mut app, "slider", outside, PointerKind::Release(other)).is_some());
+    }
+    assert!(!claimed(&app));
+}
+
+#[test]
+fn a_button_rests_after_a_drag_that_ended_beside_it() {
+    let (mut app, model) = app();
+    let on_button = Vec3::new(60.0, -10.0, 12.0);
+    let outside = Vec3::new(2_000.0, -700.0, 8.0);
+    point(&mut app, "add", on_button, PointerKind::Move);
+    let entity = widget(&mut app, "add");
+    let target = |app: &App| app.world().get::<SolidWidget>(entity).unwrap().lift_target;
+    assert!(target(&app) > 0.0);
+    point(&mut app, "add", on_button, PRESS);
+    assert!(target(&app) < 0.0);
+    point(&mut app, "add", outside, RELEASE);
+    assert_eq!(target(&app), 0.0);
+    assert_eq!(model.clicks.get().unwrap(), 0);
+}
+
+#[test]
+fn nothing_is_left_without_a_canvas() {
+    let (mut app, _model) = app();
+    let second = app.world_mut().spawn(SolidCanvas).id();
+    app.update();
+    let count = |app: &mut App| {
+        let mut pieces = app.world_mut().query::<&SolidPiece>();
+        pieces.iter(app.world()).count()
+    };
+    assert_eq!(count(&mut app), 0);
+    assert_eq!(stats(&app).pieces(), 0);
+    app.world_mut().despawn(second);
+    app.update();
+    assert!(count(&mut app) > 5);
+}
+
+#[test]
+fn another_interface_replaces_the_old_one_at_the_same_revision() {
+    let mut app = drawing();
+    let revision = |app: &App| app.world().non_send::<SolidUi>().host().revision();
+    let before = revision(&app);
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    host.mount_tree(Element::new("glass", Glass)).unwrap();
+    app.insert_non_send(SolidUi::new(host));
+    app.update();
+    assert_eq!(revision(&app), before);
+    widget(&mut app, "glass");
+    assert_eq!(stats(&app).pieces(), 4);
+}
+
+#[test]
+fn a_component_has_an_entity_to_put_things_on() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    let id = host.mount_tree(Element::new("glass", Glass)).unwrap();
+    let mut app = show(host);
+    let entity = widget(&mut app, "glass");
+    let ui = app.world().non_send::<SolidUi>();
+    assert_eq!(ui.entity(&id), Some(entity));
+    let area = ui.area(&id).unwrap();
+    assert_eq!((area.x, area.y), (200.0, 100.0));
+    assert!(area.z > 0.0);
+}
+
+#[test]
+fn the_same_text_in_two_colors_is_one_picture() {
+    let mut host = PertUiHost::new(fonts());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    let label = |key: &'static str, role| Label::new("Same").color_role(role).key(key);
+    let rows = [
+        label("one", ColorRole::Primary),
+        label("two", ColorRole::Warning),
+    ];
+    host.mount_tree(Column::new(rows).key("rows")).unwrap();
+    let app = show(host);
+    let world = app.world();
+    assert_eq!(world.resource::<Assets<SolidMaterial>>().len(), 2);
+    assert_eq!(world.resource::<Assets<Image>>().len(), 1);
+}
+
+/// Squares in the corners of a rounded clip and in its middle.
+struct Rounded;
+
+impl Component for Rounded {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        let color = p.color(ColorRole::Primary);
+        let area = Rect::new(0.0, 0.0, 100.0, 100.0)?;
+        let shape = pert_ui::Shape::rounded(Length::from_u16(30));
+        let corner = Rect::new(0.0, 0.0, 20.0, 20.0)?;
+        let middle = Rect::new(40.0, 40.0, 20.0, 20.0)?;
+        p.with_shape_clip(area, shape, |p| {
+            p.fill_ellipse(corner, color)?;
+            p.fill_ellipse(middle, color)
+        })
+    }
+}
+
+#[test]
+fn a_rounded_clip_is_only_paid_for_in_its_corners() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    host.mount_tree(Element::new("rounded", Rounded)).unwrap();
+    let mut app = show(host);
+    assert_eq!(stats(&app).unsupported(), 0);
+    let mut looks = app
+        .world_mut()
+        .query::<(&Transform, &MeshMaterial3d<SolidMaterial>)>();
+    let materials = app.world().resource::<Assets<SolidMaterial>>();
+    let mut rounds: Vec<(f32, u32)> = looks
+        .iter(app.world())
+        .map(|(place, look)| (place.translation.x, materials.get(look).unwrap().rounds()))
+        .collect();
+    rounds.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let counts: Vec<u32> = rounds.into_iter().map(|(_, count)| count).collect();
+    assert_eq!(counts, [1, 0]);
 }

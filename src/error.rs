@@ -37,4 +37,7 @@ pub enum PertUiBevyError {
         /// Number of flushes attempted within the same frame.
         flushes: usize,
     },
+    /// The thread that waits for deadlines could not start.
+    #[error("cannot start the wake thread: {0}")]
+    WakeThread(#[from] std::io::Error),
 }

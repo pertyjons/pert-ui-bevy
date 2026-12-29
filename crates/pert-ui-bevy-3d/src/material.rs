@@ -1,9 +1,6 @@
 //! The material of the interface, and what decides one.
 
-use crate::{
-    SolidError,
-    ink::{Course, CourseValues, Ink, Stores},
-};
+use crate::ink::{Course, CourseValues, Ink};
 use bevy_app::App;
 use bevy_asset::{Asset, AssetId, AssetPath, Handle, embedded_asset, embedded_path};
 use bevy_image::Image;
@@ -13,7 +10,7 @@ use bevy_pbr::{Material, MaterialPlugin};
 use bevy_reflect::TypePath;
 use bevy_render::render_resource::{AsBindGroup, ShaderType};
 use bevy_shader::ShaderRef;
-use pert_ui_scene::{ExternalTextureAlpha, ImageSampling};
+use pert_ui_scene::ExternalTextureAlpha;
 
 /// From mirror at 0 to dull at 1.
 const ROUGHNESS: f32 = 0.55;
@@ -52,6 +49,14 @@ pub(crate) struct SolidMaterial {
     order: f32,
 }
 
+#[cfg(test)]
+impl SolidMaterial {
+    /// How many rounded clips the shader applies.
+    pub(crate) fn rounds(&self) -> u32 {
+        self.values.kinds.z
+    }
+}
+
 impl Material for SolidMaterial {
     fn fragment_shader() -> ShaderRef {
         AssetPath::from_path_buf(embedded_path!("solid.wesl"))
@@ -88,11 +93,11 @@ pub(crate) enum Alpha {
     Cut,
 }
 
-/// The content of a picture. The first two keys are those the scene compares by.
+/// The image of a picture, and how it is used.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum PictureKey {
-    Coverage(u64),
-    Color(u64, ImageSampling),
+    Coverage(AssetId<Image>),
+    Color(AssetId<Image>),
     External(AssetId<Image>, ExternalTextureAlpha),
 }
 
@@ -142,7 +147,7 @@ impl Clips {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct MaterialKey {
     color: [u32; 4],
-    ramp: Option<(u64, Course)>,
+    ramp: Option<(AssetId<Image>, Course)>,
     picture: Option<(PictureKey, u32)>,
     clips: Clips,
     alpha: Alpha,
@@ -162,8 +167,16 @@ pub(crate) struct Order {
 }
 
 impl MaterialKey {
-    /// For a mesh around `middle` in the window, faded by `opacity`.
-    pub(crate) fn new(ink: &Ink, opacity: f32, middle: Vec2, clips: Clips, order: Order) -> Self {
+    /// For a mesh around `middle` in the window, faded by `opacity`. `ramp` has
+    /// the colors of a shaded ink.
+    pub(crate) fn new(
+        ink: &Ink,
+        ramp: Option<&Handle<Image>>,
+        opacity: f32,
+        middle: Vec2,
+        clips: Clips,
+        order: Order,
+    ) -> Self {
         let mut color = ink.tint();
         color[3] *= opacity;
         let alpha = if ink.least_alpha() * opacity < OPAQUE {
@@ -177,7 +190,7 @@ impl MaterialKey {
             color: color.map(f32::to_bits),
             ramp: ink
                 .shade()
-                .and_then(|shade| Some((shade.ramp_key(), shade.course(middle)?))),
+                .and_then(|shade| Some((ramp?.id(), shade.course(middle)?))),
             picture: None,
             clips,
             alpha,
@@ -223,10 +236,9 @@ impl MaterialKey {
 
     pub(crate) fn build(
         self,
-        ink: &Ink,
         picture: Option<Handle<Image>>,
-        stores: &mut Stores,
-    ) -> Result<SolidMaterial, SolidError> {
+        ramp: Option<Handle<Image>>,
+    ) -> SolidMaterial {
         let vector = |bits: [u32; 4]| Vec4::from_array(bits.map(f32::from_bits));
         let rounds = self.clips.rounds.map(Option::unwrap_or_default);
         let course = self.ramp.map(|(_, course)| course.values());
@@ -234,11 +246,7 @@ impl MaterialKey {
         let contrast = self.picture.map_or(0, |(_, contrast)| contrast);
         // Far outside everything.
         const OPEN: Vec4 = Vec4::new(-1e9, -1e9, 1e9, 1e9);
-        let ramp = match ink.shade() {
-            Some(shade) => Some(stores.images.add(shade.ramp()?)),
-            None => None,
-        };
-        Ok(SolidMaterial {
+        SolidMaterial {
             values: Values {
                 color: vector(self.color),
                 clip: self.clips.straight.map_or(OPEN, vector),
@@ -266,6 +274,6 @@ impl MaterialKey {
             ramp,
             alpha: self.alpha,
             order: f32::from(self.level) * f32::from_bits(self.reach),
-        })
+        }
     }
 }

@@ -1,10 +1,11 @@
 //! From a ray in the scene to a place in the interface.
 
-use crate::{SolidError, SolidUi, SolidWidget, sync::SolidPiece};
+use crate::{SolidCanvas, SolidError, SolidUi, SolidWidget, sync::SolidPiece};
 use bevy_ecs::{
     entity::Entity,
     hierarchy::ChildOf,
     message::MessageWriter,
+    query::With,
     system::{NonSendMut, Query, Res, SystemParam},
 };
 use bevy_math::{StableInterpolate, Vec3};
@@ -13,9 +14,7 @@ use bevy_shape::{InfinitePlane3d, Ray3d};
 use bevy_time::{Real, Time};
 use bevy_transform::components::{GlobalTransform, Transform};
 use bevy_window::RequestRedraw;
-use pert_ui::{
-    PointerButton, PointerDispatch, PointerEvent, PointerKind, SemanticRole, host::HostIntegration,
-};
+use pert_ui::{PointerDispatch, PointerEvent, PointerKind, SemanticRole, host::HostIntegration};
 use pert_ui_scene::Point;
 
 /// How far a button rises toward the pointer, in logical pixels.
@@ -30,24 +29,27 @@ const NEAR: f32 = 0.01;
 /// What the pointer does between events.
 #[derive(Debug, Default)]
 pub(crate) struct Pointing {
-    /// The last place, while the pointer is on the interface.
-    at: Option<Point>,
+    /// The last place on the interface.
+    at: Point,
+    /// Whether the pointer is there now.
+    inside: bool,
+    /// Counts only while the runtime says that it has a button.
     held: Option<Held>,
 }
 
 /// A drag goes on in the plane that it began in, also beside the interface.
 #[derive(Clone, Copy, Debug)]
 struct Held {
-    button: PointerButton,
     parent: Entity,
     height: f32,
 }
 
 /// Passes the pointer on to the interface, from any system of the application.
 ///
-/// Get the ray from `Camera::viewport_to_world`. Send a move every frame that the
-/// pointer, the camera or the interface has moved, and a button or the wheel
-/// after a move to the same place.
+/// A [`crate::SolidCamera`] does it for the mouse. This is for other pointers. Get
+/// the ray from `Camera::viewport_to_world` or the pose of a controller. Send a
+/// move every frame that the pointer, the camera or the interface has moved, and a
+/// button or the wheel after a move to the same place.
 #[derive(SystemParam)]
 pub struct SolidPointer<'w, 's> {
     ui: Option<NonSendMut<'w, SolidUi>>,
@@ -55,6 +57,7 @@ pub struct SolidPointer<'w, 's> {
     pieces: Query<'w, 's, &'static SolidPiece>,
     widgets: Query<'w, 's, (&'static mut SolidWidget, &'static ChildOf)>,
     places: Query<'w, 's, &'static GlobalTransform>,
+    canvas: Query<'w, 's, Entity, With<SolidCanvas>>,
 }
 
 impl std::fmt::Debug for SolidPointer<'_, '_> {
@@ -81,10 +84,8 @@ impl SolidPointer<'_, '_> {
         kind: PointerKind,
     ) -> Result<Option<PointerDispatch>, SolidError> {
         let result = self.try_dispatch(ray, kind);
-        if result.is_err()
-            && let Some(ui) = &mut self.ui
-        {
-            ui.pointing.held = None;
+        if result.is_err() {
+            self.cancel();
         }
         result
     }
@@ -94,65 +95,101 @@ impl SolidPointer<'_, '_> {
         ray: Ray3d,
         kind: PointerKind,
     ) -> Result<Option<PointerDispatch>, SolidError> {
-        let Some(held) = self.ui.as_ref().map(|ui| ui.pointing.held) else {
-            return Ok(None);
-        };
-        let hit = match held {
+        let before = self.held();
+        let hit = match before {
             // Without a plane to follow it on, the pointer stays where it was.
-            Some(held) => Some((held.parent, self.follow(held, ray))),
-            None => self.strike(ray).map(|(parent, hit)| (parent, Some(hit))),
+            Some(held) => Some(self.follow(held, ray)),
+            None => self
+                .strike(ray)
+                .map(|(parent, hit)| (Some(parent), Some(hit))),
         };
         let Some((parent, local)) = hit else {
             self.leave()?;
             return Ok(None);
         };
-        self.lift(Some(parent), kind);
 
-        let widget = self.widgets.get(parent).ok().map(|(widget, _)| widget.id);
+        let widget = parent.and_then(|parent| self.widgets.get(parent).ok());
+        let widget = widget.map(|(widget, _)| widget.id);
         let Some(ui) = &mut self.ui else {
             return Ok(None);
         };
         let corner = widget.and_then(|id| ui.tree.get(id));
         let [x, y, ..] = corner.map_or([0.0; 4], |node| node.area);
-        let at = match (local, ui.pointing.at) {
-            (Some(local), _) => Point::new(x + local.x, y - local.y)?,
-            (None, Some(last)) => last,
-            (None, None) => return Ok(None),
+        let at = match local {
+            Some(local) => Point::new(x + local.x, y - local.y)?,
+            None => ui.pointing.at,
         };
         if !matches!(kind, PointerKind::Move) {
             // Keeps the clock right, or two slow clicks look like a double-click.
-            ui.host_mut().tick_now()?;
+            ui.host_mut().flush_now()?;
         }
         let event = PointerEvent::new(at, kind);
         let outcome = ui.host_mut().runtime_mut().dispatch_pointer(event)?;
-        ui.pointing.at = Some(at);
-        match (kind, held, local) {
-            (PointerKind::Press(button), None, Some(local)) if outcome.claimed_by_ui => {
-                ui.pointing.held = Some(Held {
-                    button,
-                    parent,
-                    height: local.z,
-                });
-            }
-            (PointerKind::Release(button), Some(held), _) if held.button == button => {
-                ui.pointing.held = None;
-            }
-            _ => {}
+        (ui.pointing.at, ui.pointing.inside) = (at, true);
+        if let (PointerKind::Press(_), None, Some(local), Some(parent)) =
+            (kind, before, local, parent)
+        {
+            let height = local.z;
+            ui.pointing.held = Some(Held { parent, height });
         }
+        // Forgets it if the interface has let go of the last button, or never
+        // took one.
+        let held = self.held();
+        if let Some(ui) = &mut self.ui {
+            ui.pointing.held = held;
+        }
+        let under = match (kind, held) {
+            // A drag can end far from where it began.
+            (PointerKind::Release(_), None) => self.strike(ray).map(|(parent, _)| parent),
+            _ => parent,
+        };
+        self.lift(under, held.is_some());
         Ok(Some(outcome))
     }
 
+    fn held(&self) -> Option<Held> {
+        let ui = self.ui.as_ref()?;
+        let state = ui.host().runtime().interaction_state();
+        ui.pointing.held.filter(|_| state.pointer_buttons_claimed)
+    }
+
+    /// Lets go of every button without clicking.
+    fn cancel(&mut self) {
+        let Some(ui) = &mut self.ui else { return };
+        ui.pointing.held = None;
+        if let Err(error) = ui.host_mut().runtime_mut().cancel_input() {
+            // The caller already gets the error that led here.
+            bevy_log::error!("pert-ui-bevy-3d: cannot cancel the input: {error}");
+        }
+    }
+
+    /// Whether the interface holds a button.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held().is_some()
+    }
+
+    /// Takes the keyboard from the interface after a press beside it.
+    pub(crate) fn release_focus(&mut self) {
+        if let Some(ui) = &mut self.ui {
+            ui.host_mut().release_focus();
+        }
+    }
+
     /// Tells the interface that the pointer is gone, for example from the window.
-    /// Does nothing if it was not there.
+    /// Does nothing if it was not there. A button that the interface holds is let go
+    /// of without a click, so to follow a drag, keep sending rays instead.
     ///
     /// # Errors
     /// Returns what the runtime reports.
     pub fn leave(&mut self) -> Result<(), SolidError> {
-        self.lift(None, PointerKind::Leave);
+        self.lift(None, false);
+        if self.is_held() {
+            self.cancel();
+        }
         if let Some(ui) = &mut self.ui
-            && let Some(at) = ui.pointing.at.take()
+            && std::mem::take(&mut ui.pointing.inside)
         {
-            let event = PointerEvent::new(at, PointerKind::Leave);
+            let event = PointerEvent::new(ui.pointing.at, PointerKind::Leave);
             ui.host_mut().runtime_mut().dispatch_pointer(event)?;
         }
         Ok(())
@@ -170,12 +207,20 @@ impl SolidPointer<'_, '_> {
         Some((parent, self.local_point(parent, point)?))
     }
 
-    fn follow(&self, held: Held, ray: Ray3d) -> Option<Vec3> {
-        let place = self.places.get(held.parent).ok()?;
-        let plane = InfinitePlane3d::new(place.rotation() * Vec3::Z);
-        let origin = place.transform_point(Vec3::Z * held.height);
-        let hit = ray.plane_intersection_point(origin, plane)?;
-        self.local_point(held.parent, hit)
+    /// Where `ray` meets the plane of a drag, in the space of a component.
+    fn follow(&self, held: Held, ray: Ray3d) -> (Option<Entity>, Option<Vec3>) {
+        // A component can go away while it is dragged.
+        let mounted = self.widgets.contains(held.parent);
+        let canvas = || self.canvas.single().ok();
+        let parent = if mounted { Some(held.parent) } else { canvas() };
+        let meet = |parent: Entity| {
+            let place = self.places.get(parent).ok()?;
+            let plane = InfinitePlane3d::new(place.rotation() * Vec3::Z);
+            let origin = place.transform_point(Vec3::Z * held.height);
+            let hit = ray.plane_intersection_point(origin, plane)?;
+            self.local_point(parent, hit)
+        };
+        (parent, parent.and_then(meet))
     }
 
     fn local_point(&self, parent: Entity, point: Vec3) -> Option<Vec3> {
@@ -184,8 +229,9 @@ impl SolidPointer<'_, '_> {
         local.is_finite().then_some(local)
     }
 
-    /// Aims the button around `hit` at the pointer, and all others at rest.
-    fn lift(&mut self, hit: Option<Entity>, kind: PointerKind) {
+    /// Aims the button around `hit` at the pointer, or away from it while that is
+    /// `down`, and all others at rest.
+    fn lift(&mut self, hit: Option<Entity>, down: bool) {
         let mut around = hit;
         while let Some(entity) = around {
             let Ok((widget, outer)) = self.widgets.get(entity) else {
@@ -197,12 +243,6 @@ impl SolidPointer<'_, '_> {
             }
             around = Some(outer.parent());
         }
-        let held = self.ui.as_ref().and_then(|ui| ui.pointing.held);
-        let down = match kind {
-            PointerKind::Press(_) => true,
-            PointerKind::Release(_) => false,
-            _ => held.is_some(),
-        };
         for (mut widget, _) in &mut self.widgets {
             if widget.lift_target != 0.0 {
                 widget.lift_target = 0.0;

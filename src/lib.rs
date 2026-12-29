@@ -36,6 +36,8 @@ pub use plugin::{PertUiDiagnostics, PertUiPlugin, PertUiSystems};
 #[cfg(feature = "cpu")]
 pub use render::PertUiCpuPresenter;
 pub use render::{FrameRevision, PertUiFrame, PertUiLatestFrame, PertUiTexture};
+#[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
+pub use wake::PertUiWaker;
 
 #[cfg(any(
     feature = "present",

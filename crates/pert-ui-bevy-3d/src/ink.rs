@@ -74,6 +74,11 @@ impl Shade {
         self.0.ramp_key()
     }
 
+    /// Whether it has the colors of `other`, wherever they are.
+    pub(crate) fn same_ramp(&self, other: &Self) -> bool {
+        self.0.space() == other.0.space() && self.0.stops() == other.0.stops()
+    }
+
     /// `None` for geometry that this crate does not know.
     pub(crate) fn course(&self, middle: Vec2) -> Option<Course> {
         let size = |[x, y]: [f64; 2]| Vec2::new(x as f32, y as f32);

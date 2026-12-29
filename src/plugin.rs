@@ -180,10 +180,7 @@ impl Plugin for PertUiPlugin {
             diagnostics.record(err);
         }
         #[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
-        if let Err(err) = host
-            .runtime_mut()
-            .set_clipboard(crate::clipboard::DesktopClipboard::default())
-        {
+        if let Err(err) = host.use_desktop_clipboard() {
             diagnostics.record(err);
         }
 
@@ -369,26 +366,23 @@ fn install_winit_wake_delivery(
     let Some(proxy) = proxy else {
         return;
     };
-    let proxy = (*proxy).clone();
-    let wake = move || proxy.send_event(bevy_winit::WinitUserEvent::WakeUp).is_ok();
     #[cfg(target_arch = "wasm32")]
-    host.runtime().set_wake_delivery(wake);
+    {
+        let proxy = (*proxy).clone();
+        let wake = move || proxy.send_event(bevy_winit::WinitUserEvent::WakeUp).is_ok();
+        host.runtime().set_wake_delivery(wake);
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    host.runtime().set_wake_delivery(wake.clone());
-    #[cfg(not(target_arch = "wasm32"))]
-    match crate::wake::DeadlineWaker::new(wake) {
+    match crate::PertUiWaker::new(&host, &proxy) {
         Ok(waker) => commands.insert_resource(waker),
-        Err(err) => diagnostics.record(format_args!("cannot start the wake thread: {err}")),
+        Err(err) => diagnostics.record(err),
     }
 }
 
 #[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
-fn schedule_deadline_wake(
-    host: NonSend<PertUiHost>,
-    waker: Option<ResMut<crate::wake::DeadlineWaker>>,
-) {
+fn schedule_deadline_wake(host: NonSend<PertUiHost>, waker: Option<ResMut<crate::PertUiWaker>>) {
     if let Some(mut waker) = waker {
-        waker.schedule(host.next_wake(), std::time::Instant::now());
+        waker.schedule(&host);
     }
 }
 

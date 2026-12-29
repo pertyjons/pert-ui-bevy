@@ -2,13 +2,17 @@
 
 use crate::{
     pointer::Pointing,
+    stack::{Area, Stack},
     tree::{ComponentId, Tree},
 };
 use bevy_camera::visibility::Visibility;
-use bevy_ecs::{component::Component, resource::Resource};
+use bevy_ecs::{component::Component, entity::Entity, resource::Resource};
+use bevy_math::Vec3;
+use bevy_platform::collections::HashMap;
 use bevy_transform::components::Transform;
-use pert_ui::SemanticRole;
+use pert_ui::{SemanticRole, WidgetId};
 use pert_ui_bevy::PertUiHost;
+use std::sync::Arc;
 
 /// The interface to show, as non-send data on Bevy's main thread.
 ///
@@ -24,6 +28,13 @@ pub struct SolidUi {
     host: PertUiHost,
     pub(crate) tree: Tree,
     pub(crate) pointing: Pointing,
+    /// Heights of what is shown.
+    pub(crate) stack: Stack,
+    pub(crate) entities: HashMap<ComponentId, Entity>,
+    /// Where an input method is at work, and in which session.
+    pub(crate) composing: Option<(WidgetId, u64)>,
+    /// Tells it from the others that an application may replace it with.
+    identity: Arc<()>,
 }
 
 impl SolidUi {
@@ -34,6 +45,10 @@ impl SolidUi {
             host,
             tree: Tree::default(),
             pointing: Pointing::default(),
+            stack: Stack::default(),
+            entities: HashMap::default(),
+            composing: None,
+            identity: Arc::new(()),
         }
     }
 
@@ -43,6 +58,35 @@ impl SolidUi {
         &self.host
     }
 
+    /// The entity of a component, to put things of your own on it as children.
+    /// `None` until it is shown, and while it has no size or is hidden.
+    ///
+    /// The upper left corner of the component is at the origin of the entity, and a
+    /// logical pixel is one unit. [`Self::area`] says how large it is and how high
+    /// its front is. The children are despawned with the component.
+    #[must_use]
+    pub fn entity(&self, component: &WidgetId) -> Option<Entity> {
+        let id = self.host.runtime().inspection_id(component).ok()?;
+        self.entities.get(&ComponentId::new(id)).copied()
+    }
+
+    /// How large a component is, and how high the highest thing in it is, in
+    /// logical pixels. `None` when [`Self::entity`] is.
+    #[must_use]
+    pub fn area(&self, component: &WidgetId) -> Option<Vec3> {
+        let id = self.host.runtime().inspection_id(component).ok()?;
+        let area = self.tree.get(ComponentId::new(id))?.area;
+        Some(Vec3::new(area[2], area[3], self.front(area)))
+    }
+
+    pub(crate) const fn identity(&self) -> &Arc<()> {
+        &self.identity
+    }
+
+    pub(crate) fn front(&self, area: Area) -> f32 {
+        self.stack.below(&[area], 0.0).height
+    }
+
     /// The host, to mount components and to change its viewport.
     #[must_use]
     pub const fn host_mut(&mut self) -> &mut PertUiHost {
@@ -50,11 +94,18 @@ impl SolidUi {
     }
 }
 
+impl From<PertUiHost> for SolidUi {
+    fn from(host: PertUiHost) -> Self {
+        Self::new(host)
+    }
+}
+
 /// Marks the entity that the interface is placed under.
 ///
 /// The upper left corner of the interface is at its origin. A logical pixel is
 /// one unit, x runs to the right, y up and z toward the viewer, so the interface
-/// lies below the x axis. Nothing is shown while several entities are marked.
+/// lies below the x axis. Nothing is shown while several entities are marked, or
+/// none.
 #[derive(Clone, Copy, Component, Debug, Default, Eq, PartialEq)]
 #[require(Transform, Visibility)]
 pub struct SolidCanvas;
@@ -195,7 +246,7 @@ impl SolidDiagnostics {
         self.error_count
     }
 
-    pub(crate) fn record(&mut self, error: &crate::SolidError) {
+    pub(crate) fn record(&mut self, error: &dyn std::error::Error) {
         let message = error.to_string();
         bevy_log::error!("pert-ui-bevy-3d: {message}");
         self.last_error = Some(message);

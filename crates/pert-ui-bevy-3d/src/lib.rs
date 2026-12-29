@@ -13,7 +13,7 @@
 //! use bevy::prelude::*;
 //! use pert_ui::{FontSource, prelude::{Button, IntoElement}};
 //! use pert_ui_bevy::PertUiHost;
-//! use pert_ui_bevy_3d::{PertUiSolidPlugin, SolidCanvas, SolidUi};
+//! use pert_ui_bevy_3d::{PertUiSolidPlugin, SolidCamera, SolidCanvas, SolidUi};
 //!
 //! fn mount(world: &mut World) -> Result {
 //!     let mut host = PertUiHost::new(FontSource::none());
@@ -22,6 +22,10 @@
 //!     world.insert_non_send(SolidUi::new(host));
 //!     // One logical pixel is one unit, so shrink it to fit the scene.
 //!     world.spawn((SolidCanvas, Transform::from_scale(Vec3::splat(0.01))));
+//!     // Its window gets a mouse and a keyboard that work the interface.
+//!     let eye = Transform::from_xyz(3.2, -2.0, 6.0);
+//!     world.spawn((SolidCamera, Camera3d::default(), eye));
+//!     world.spawn((DirectionalLight::default(), eye));
 //!     Ok(())
 //! }
 //!
@@ -35,18 +39,19 @@
 //!
 //! - Text, icons and vector paths are flat pictures, sharp up to the scale of the
 //!   host's viewport.
-//! - A rounded clip around several components is not applied, and external
-//!   textures are not shown. [`SolidStats::unsupported`] counts both.
-//! - Translucent surfaces need order-independent transparency on the camera, or
-//!   Bevy can draw them in the wrong order. That excludes MSAA.
-//! - The keyboard does not reach the interface.
-//! - Animations and timers advance when Bevy updates. Nothing wakes a reactive app.
+//! - Translucent parts are drawn in the right order among themselves, from the
+//!   front, but always after other translucent things in the scene.
+//! - [`SolidStats::unsupported`] counts what could not be shown.
+//! - Touches do not reach the interface.
 //!
 //! See `plans/solid-3d-plan.md` for what is planned.
 
+mod content;
 mod error;
 mod form;
 mod ink;
+mod input;
+mod keyboard;
 mod material;
 mod plugin;
 mod pointer;
@@ -58,6 +63,7 @@ mod tree;
 mod ui;
 
 pub use error::SolidError;
+pub use input::{SolidCamera, SolidInputState};
 pub use plugin::{PertUiSolidPlugin, SolidSystems};
 pub use pointer::SolidPointer;
 pub use ui::{SolidCanvas, SolidDiagnostics, SolidLayout, SolidStats, SolidUi, SolidWidget};

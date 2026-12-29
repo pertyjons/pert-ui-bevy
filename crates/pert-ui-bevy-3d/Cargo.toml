@@ -9,6 +9,16 @@ repository = "https://github.com/pertyjons/pert-ui-bevy"
 readme = "README.md"
 publish = false
 
+[features]
+default = ["clipboard", "wayland", "winit"]
+# Copy and paste through the desktop clipboard. No effect on `wasm32`.
+clipboard = ["pert-ui-bevy/clipboard"]
+# Wakes a reactive event loop for animations and timers.
+winit = ["dep:bevy_winit", "pert-ui-bevy/winit"]
+# The backends of `winit` on Linux, which needs one of them.
+wayland = ["pert-ui-bevy/wayland"]
+x11 = ["pert-ui-bevy/x11"]
+
 [dependencies]
 pert-ui = { git = "https://github.com/pertyjons/pert-ui", default-features = false }
 pert-ui-bevy = { path = "../..", default-features = false }
@@ -20,6 +30,7 @@ bevy_asset = { version = "0.20.1", default-features = false }
 bevy_camera = { version = "0.20.1", default-features = false }
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 bevy_image = { version = "0.20.1", default-features = false }
+bevy_input = { version = "0.20.1", default-features = false }
 bevy_light = { version = "0.20.1", default-features = false }
 bevy_log = { version = "0.20.1", default-features = false }
 bevy_material = { version = "0.20.1", default-features = false }
@@ -35,6 +46,7 @@ bevy_shape = { version = "0.20.1", default-features = false }
 bevy_time = { version = "0.20.1", default-features = false }
 bevy_transform = { version = "0.20.1", default-features = false }
 bevy_window = { version = "0.20.1", default-features = false, features = ["std"] }
+bevy_winit = { version = "0.20.1", default-features = false, optional = true }
 
 [dev-dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["3d", "png", "wayland", "x11"] }

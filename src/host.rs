@@ -120,6 +120,17 @@ impl PertUiHost {
         &mut self.runtime
     }
 
+    /// Lets text controls copy and paste through the desktop's clipboard.
+    /// [`crate::PertUiPlugin`] does this for its own host.
+    ///
+    /// # Errors
+    /// Fails after shutdown.
+    #[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
+    pub fn use_desktop_clipboard(&mut self) -> Result<(), PertUiBevyError> {
+        let clipboard = crate::clipboard::DesktopClipboard::default();
+        Ok(self.runtime.set_clipboard(clipboard)?)
+    }
+
     /// Convenience wrapper around [`Runtime::mount_tree`].
     ///
     /// # Errors
@@ -196,9 +207,8 @@ impl PertUiHost {
     /// reach the game.
     ///
     /// Clearing focus cancels all held input, so a control that holds another
-    /// button keeps focus.
-    #[cfg(feature = "winit")]
-    pub(crate) fn release_focus(&mut self) {
+    /// button keeps focus. [`crate::PertUiPlugin`] does this for its own host.
+    pub fn release_focus(&mut self) {
         let runtime = &mut self.runtime;
         if runtime.focused().is_some() && !runtime.interaction_state().pointer_buttons_claimed {
             runtime.clear_focus();
@@ -273,9 +283,11 @@ impl PertUiHost {
     ///
     /// Discrete input needs this first: in a reactive app the runtime's clock
     /// has stood still since the last update, so two slow clicks would look
-    /// like a double-click.
-    #[cfg(feature = "winit")]
-    pub(crate) fn flush_now(&mut self) -> Result<(), PertUiBevyError> {
+    /// like a double-click. [`crate::PertUiPlugin`] does this for its own host.
+    ///
+    /// # Errors
+    /// Returns what the runtime reports while it updates.
+    pub fn flush_now(&mut self) -> Result<(), PertUiBevyError> {
         if self.shut_down || self.runtime.is_closed() {
             return Ok(());
         }

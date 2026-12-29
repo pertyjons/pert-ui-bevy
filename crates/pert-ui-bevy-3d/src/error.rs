@@ -15,6 +15,9 @@ pub enum SolidError {
     /// A vector path could not be covered.
     #[error(transparent)]
     Scene(#[from] pert_ui_scene::SceneError),
+    /// An input method sent text that does not fit together.
+    #[error(transparent)]
+    Text(#[from] pert_ui::TextEditError),
     /// A gradient could not be mixed.
     #[error(transparent)]
     Gradient(#[from] pert_ui_scene::GradientError),

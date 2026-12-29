@@ -12,6 +12,10 @@ use pert_ui_scene::{DisplayList, DrawCommand, Rect, ShadowCaster, ShapeGeometry}
 pub(crate) struct ComponentId(u64);
 
 impl ComponentId {
+    pub(crate) const fn new(id: u64) -> Self {
+        Self(id)
+    }
+
     pub(crate) const fn get(self) -> u64 {
         self.0
     }

@@ -1,0 +1,361 @@
+//! From Bevy's keyboard and input method to the focused component.
+
+use crate::{
+    SolidDiagnostics, SolidError, SolidUi,
+    input::{Eyes, SolidInputState},
+};
+use bevy_ecs::{
+    change_detection::DetectChangesMut,
+    entity::Entity,
+    message::MessageReader,
+    system::{Local, NonSendMut, ResMut, SystemParam},
+};
+use bevy_input::{
+    ButtonState,
+    keyboard::{Key, KeyCode as BevyKey, KeyboardInput, NativeKeyCode},
+};
+use bevy_platform::hash::FixedHasher;
+use bevy_window::{Ime, WindowFocused};
+use pert_ui::{
+    CommandKey, CommandKeyInput, KeyAction, KeyCode, Modifiers, Runtime, TextPreedit,
+    host::HostIntegration,
+};
+use std::hash::BuildHasher;
+
+/// What the keyboard and the input method have said since the last update.
+#[derive(SystemParam)]
+pub(crate) struct Typed<'w, 's> {
+    keys: MessageReader<'w, 's, KeyboardInput>,
+    ime: MessageReader<'w, 's, Ime>,
+    focus: MessageReader<'w, 's, WindowFocused>,
+}
+
+impl Typed<'_, '_> {
+    fn clear(&mut self) {
+        self.keys.clear();
+        self.ime.clear();
+        self.focus.clear();
+    }
+}
+
+/// Sends keys to the interface from the windows of a [`crate::SolidCamera`].
+pub(crate) fn type_keys(
+    ui: Option<NonSendMut<SolidUi>>,
+    eyes: Eyes,
+    mut typed: Typed,
+    mut held: Local<Vec<BevyKey>>,
+    mut state: ResMut<SolidInputState>,
+    mut diagnostics: ResMut<SolidDiagnostics>,
+) {
+    let (Some(mut ui), Some(_)) = (ui, eyes.all().next()) else {
+        typed.clear();
+        held.clear();
+        state.set_if_neq(SolidInputState::default());
+        return;
+    };
+    let mut handled = false;
+    if let Err(error) = forward(&mut ui, &eyes, &mut typed, &mut held, &mut handled) {
+        diagnostics.record(&error);
+        typed.clear();
+        ui.composing = None;
+        if let Err(error) = ui.host_mut().runtime_mut().cancel_input() {
+            diagnostics.record(&error);
+        }
+    }
+    let runtime = ui.host().runtime();
+    let next = SolidInputState {
+        wants_keyboard: handled || runtime.focused().is_some(),
+        text_input_active: runtime.text_input_state().is_some(),
+        ..*state
+    };
+    state.set_if_neq(next);
+}
+
+fn forward(
+    ui: &mut SolidUi,
+    eyes: &Eyes,
+    typed: &mut Typed,
+    held: &mut Vec<BevyKey>,
+    handled: &mut bool,
+) -> Result<(), SolidError> {
+    let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
+    if !typed.keys.is_empty() || !typed.ime.is_empty() {
+        // Keeps the clock right for keys that are held or pressed twice.
+        ui.host_mut().flush_now()?;
+    }
+    for event in typed.keys.read().filter(|event| ours(event.window)) {
+        if is_modifier(event.key_code) {
+            held.retain(|key| *key != event.key_code);
+            if event.state == ButtonState::Pressed {
+                held.push(event.key_code);
+            }
+        }
+        *handled |= press(ui.host_mut().runtime_mut(), event, modifiers(held))?;
+    }
+    for event in typed.ime.read() {
+        let (Ime::Preedit { window, .. }
+        | Ime::Commit { window, .. }
+        | Ime::Enabled { window }
+        | Ime::Disabled { window }) = event;
+        if ours(*window) {
+            compose(ui, event)?;
+        }
+    }
+    // Last, so that what was typed before the window lost focus still arrives.
+    for event in typed.focus.read().filter(|event| ours(event.window)) {
+        if !event.focused {
+            // Releases are not reported to a window without focus.
+            held.clear();
+            ui.composing = None;
+        }
+        ui.host_mut().set_focused(event.focused);
+    }
+    Ok(())
+}
+
+const fn is_modifier(key: BevyKey) -> bool {
+    matches!(
+        key,
+        BevyKey::ShiftLeft
+            | BevyKey::ShiftRight
+            | BevyKey::ControlLeft
+            | BevyKey::ControlRight
+            | BevyKey::AltLeft
+            | BevyKey::AltRight
+            | BevyKey::SuperLeft
+            | BevyKey::SuperRight
+    )
+}
+
+fn modifiers(held: &[BevyKey]) -> Modifiers {
+    let any = |keys: [BevyKey; 2]| keys.iter().any(|key| held.contains(key));
+    Modifiers {
+        shift: any([BevyKey::ShiftLeft, BevyKey::ShiftRight]),
+        control: any([BevyKey::ControlLeft, BevyKey::ControlRight]),
+        alt: any([BevyKey::AltLeft, BevyKey::AltRight]),
+        super_key: any([BevyKey::SuperLeft, BevyKey::SuperRight]),
+    }
+}
+
+/// Returns whether the interface used the key.
+fn press(
+    runtime: &mut Runtime,
+    event: &KeyboardInput,
+    modifiers: Modifiers,
+) -> Result<bool, SolidError> {
+    // The runtime forgets what is held when it cancels input.
+    runtime.native_modifiers(modifiers)?;
+    let alternate = modifiers.control && modifiers.alt;
+    let physical = physical_key(event.key_code);
+    let logical = logical_key(&event.logical_key);
+    let text = event.text.as_deref().unwrap_or_default();
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    let input = CommandKeyInput {
+        physical,
+        action: match event.state {
+            ButtonState::Pressed if event.repeat => KeyAction::Repeat,
+            ButtonState::Pressed => KeyAction::Press,
+            ButtonState::Released => KeyAction::Release,
+        },
+        base: logical.map(|key| unshifted_key(physical, key)),
+        logical,
+        has_text: !text.is_empty(),
+        // Such as `@` with AltGr, which is no shortcut.
+        composing: matches!(event.logical_key, Key::Dead(_)) || (alternate && !text.is_empty()),
+    };
+    let dispatch = runtime.command_key_input(input)?;
+    if dispatch.deliver_text && event.state == ButtonState::Pressed && !text.is_empty() {
+        runtime.text_input(&text)?;
+    }
+    Ok(dispatch.handled)
+}
+
+/// Text from an input method goes to the control where it was begun.
+fn compose(ui: &mut SolidUi, event: &Ime) -> Result<(), SolidError> {
+    let recipient = ui.host().runtime().text_input_state();
+    let recipient = recipient.map(|(control, state)| (control, state.session));
+    match event {
+        Ime::Preedit { value, cursor, .. } => {
+            if ui.composing.is_none() {
+                ui.composing = recipient;
+            }
+            if let Some((control, session)) = ui.composing.clone() {
+                let cursor = cursor.map(|(start, end)| start..end);
+                let preedit = TextPreedit::new(value.as_str(), cursor)?;
+                let runtime = ui.host_mut().runtime_mut();
+                if !runtime.text_preedit_to(&control, session, &preedit)? {
+                    ui.composing = None;
+                }
+            }
+        }
+        Ime::Commit { value, .. } => {
+            if let Some((control, session)) = ui.composing.take().or(recipient) {
+                let runtime = ui.host_mut().runtime_mut();
+                // `false` means that the control is gone, and the text with it.
+                runtime.text_input_to(&control, session, value)?;
+            }
+        }
+        Ime::Enabled { .. } | Ime::Disabled { .. } => ui.composing = None,
+    }
+    Ok(())
+}
+
+/// Best guess at what a key types without modifiers, which Bevy does not say.
+///
+/// The digit row is taken to carry its digit. Other keys only lose their case, so
+/// a shortcut on shifted punctuation is not recognized.
+fn unshifted_key(physical: KeyCode, logical: CommandKey) -> CommandKey {
+    let CommandKey::Character(ch) = logical else {
+        return logical;
+    };
+    CommandKey::Character(match physical {
+        _ if ch.is_alphanumeric() => ch.to_lowercase().next().unwrap_or(ch),
+        KeyCode::Digit0 => '0',
+        KeyCode::Digit1 => '1',
+        KeyCode::Digit2 => '2',
+        KeyCode::Digit3 => '3',
+        KeyCode::Digit4 => '4',
+        KeyCode::Digit5 => '5',
+        KeyCode::Digit6 => '6',
+        KeyCode::Digit7 => '7',
+        KeyCode::Digit8 => '8',
+        KeyCode::Digit9 => '9',
+        _ => ch,
+    })
+}
+
+fn logical_key(key: &Key) -> Option<CommandKey> {
+    Some(CommandKey::Named(match key {
+        Key::Character(text) => {
+            let mut chars = text.chars();
+            let ch = chars.next()?;
+            return chars.next().is_none().then_some(CommandKey::Character(ch));
+        }
+        Key::Escape => KeyCode::Escape,
+        Key::Enter => KeyCode::Enter,
+        Key::Tab => KeyCode::Tab,
+        Key::Space => KeyCode::Space,
+        Key::Backspace => KeyCode::Backspace,
+        Key::Delete => KeyCode::Delete,
+        Key::Insert => KeyCode::Insert,
+        Key::ContextMenu => KeyCode::ContextMenu,
+        Key::Home => KeyCode::Home,
+        Key::End => KeyCode::End,
+        Key::PageUp => KeyCode::PageUp,
+        Key::PageDown => KeyCode::PageDown,
+        Key::ArrowLeft => KeyCode::ArrowLeft,
+        Key::ArrowRight => KeyCode::ArrowRight,
+        Key::ArrowUp => KeyCode::ArrowUp,
+        Key::ArrowDown => KeyCode::ArrowDown,
+        Key::F1 => KeyCode::F1,
+        Key::F2 => KeyCode::F2,
+        Key::F3 => KeyCode::F3,
+        Key::F4 => KeyCode::F4,
+        Key::F5 => KeyCode::F5,
+        Key::F6 => KeyCode::F6,
+        Key::F7 => KeyCode::F7,
+        Key::F8 => KeyCode::F8,
+        Key::F9 => KeyCode::F9,
+        Key::F10 => KeyCode::F10,
+        Key::F11 => KeyCode::F11,
+        Key::F12 => KeyCode::F12,
+        _ => return None,
+    }))
+}
+
+fn physical_key(key: BevyKey) -> KeyCode {
+    match key {
+        BevyKey::KeyA => KeyCode::KeyA,
+        BevyKey::KeyB => KeyCode::KeyB,
+        BevyKey::KeyC => KeyCode::KeyC,
+        BevyKey::KeyD => KeyCode::KeyD,
+        BevyKey::KeyE => KeyCode::KeyE,
+        BevyKey::KeyF => KeyCode::KeyF,
+        BevyKey::KeyG => KeyCode::KeyG,
+        BevyKey::KeyH => KeyCode::KeyH,
+        BevyKey::KeyI => KeyCode::KeyI,
+        BevyKey::KeyJ => KeyCode::KeyJ,
+        BevyKey::KeyK => KeyCode::KeyK,
+        BevyKey::KeyL => KeyCode::KeyL,
+        BevyKey::KeyM => KeyCode::KeyM,
+        BevyKey::KeyN => KeyCode::KeyN,
+        BevyKey::KeyO => KeyCode::KeyO,
+        BevyKey::KeyP => KeyCode::KeyP,
+        BevyKey::KeyQ => KeyCode::KeyQ,
+        BevyKey::KeyR => KeyCode::KeyR,
+        BevyKey::KeyS => KeyCode::KeyS,
+        BevyKey::KeyT => KeyCode::KeyT,
+        BevyKey::KeyU => KeyCode::KeyU,
+        BevyKey::KeyV => KeyCode::KeyV,
+        BevyKey::KeyW => KeyCode::KeyW,
+        BevyKey::KeyX => KeyCode::KeyX,
+        BevyKey::KeyY => KeyCode::KeyY,
+        BevyKey::KeyZ => KeyCode::KeyZ,
+        BevyKey::Digit0 => KeyCode::Digit0,
+        BevyKey::Digit1 => KeyCode::Digit1,
+        BevyKey::Digit2 => KeyCode::Digit2,
+        BevyKey::Digit3 => KeyCode::Digit3,
+        BevyKey::Digit4 => KeyCode::Digit4,
+        BevyKey::Digit5 => KeyCode::Digit5,
+        BevyKey::Digit6 => KeyCode::Digit6,
+        BevyKey::Digit7 => KeyCode::Digit7,
+        BevyKey::Digit8 => KeyCode::Digit8,
+        BevyKey::Digit9 => KeyCode::Digit9,
+        BevyKey::F1 => KeyCode::F1,
+        BevyKey::F2 => KeyCode::F2,
+        BevyKey::F3 => KeyCode::F3,
+        BevyKey::F4 => KeyCode::F4,
+        BevyKey::F5 => KeyCode::F5,
+        BevyKey::F6 => KeyCode::F6,
+        BevyKey::F7 => KeyCode::F7,
+        BevyKey::F8 => KeyCode::F8,
+        BevyKey::F9 => KeyCode::F9,
+        BevyKey::F10 => KeyCode::F10,
+        BevyKey::F11 => KeyCode::F11,
+        BevyKey::F12 => KeyCode::F12,
+        BevyKey::Escape => KeyCode::Escape,
+        BevyKey::Enter => KeyCode::Enter,
+        BevyKey::Tab => KeyCode::Tab,
+        BevyKey::Space => KeyCode::Space,
+        BevyKey::Backspace => KeyCode::Backspace,
+        BevyKey::Delete => KeyCode::Delete,
+        BevyKey::Insert => KeyCode::Insert,
+        BevyKey::Home => KeyCode::Home,
+        BevyKey::End => KeyCode::End,
+        BevyKey::PageUp => KeyCode::PageUp,
+        BevyKey::PageDown => KeyCode::PageDown,
+        BevyKey::ArrowLeft => KeyCode::ArrowLeft,
+        BevyKey::ArrowRight => KeyCode::ArrowRight,
+        BevyKey::ArrowUp => KeyCode::ArrowUp,
+        BevyKey::ArrowDown => KeyCode::ArrowDown,
+        BevyKey::ShiftLeft => KeyCode::ShiftLeft,
+        BevyKey::ShiftRight => KeyCode::ShiftRight,
+        BevyKey::ControlLeft => KeyCode::ControlLeft,
+        BevyKey::ControlRight => KeyCode::ControlRight,
+        BevyKey::AltLeft => KeyCode::AltLeft,
+        BevyKey::AltRight => KeyCode::AltRight,
+        BevyKey::SuperLeft => KeyCode::SuperLeft,
+        BevyKey::SuperRight => KeyCode::SuperRight,
+        BevyKey::CapsLock => KeyCode::CapsLock,
+        BevyKey::Minus => KeyCode::Minus,
+        BevyKey::Equal => KeyCode::Equal,
+        BevyKey::BracketLeft => KeyCode::BracketLeft,
+        BevyKey::BracketRight => KeyCode::BracketRight,
+        BevyKey::Backslash => KeyCode::Backslash,
+        BevyKey::IntlBackslash => KeyCode::IntlBackslash,
+        BevyKey::ContextMenu => KeyCode::ContextMenu,
+        BevyKey::Semicolon => KeyCode::Semicolon,
+        BevyKey::Quote => KeyCode::Quote,
+        BevyKey::Backquote => KeyCode::Backquote,
+        BevyKey::Comma => KeyCode::Comma,
+        BevyKey::Period => KeyCode::Period,
+        BevyKey::Slash => KeyCode::Slash,
+        BevyKey::Unidentified(code) => KeyCode::Native(match code {
+            NativeKeyCode::Android(code) | NativeKeyCode::Xkb(code) => code,
+            NativeKeyCode::MacOS(code) | NativeKeyCode::Windows(code) => u32::from(code),
+            NativeKeyCode::Unidentified => 0,
+        }),
+        // Only has to be the same when the key is released.
+        other => KeyCode::Native(0x8000_0000 | FixedHasher.hash_one(other) as u32),
+    }
+}
