@@ -27,7 +27,7 @@ An interface can be seen and used in 3D through the public API of `pert-ui`.
 | Clips | Plates and pictures are cut to straight clips, and a plate takes the corner of a rounded one. The shader does the rest. |
 | Shadows | Those of the lights. A shadow with a light color becomes a glow. |
 | Updates | Only meshes whose form, color or place differs are touched. A static interface costs no paint, query or upload. |
-| Pointer | A ray hits a mesh, or the plane of the canvas, and is taken back to the plane of the interface. A drag goes on in the plane it began in. |
+| Pointer | A ray from the front hits a mesh where no straight clip hides it, or the plane of the canvas, and is taken back to the plane of the interface. A drag goes on in the plane it began in. |
 | Mouse, touch, keyboard, input method, cursor | From the window of a `SolidCamera`. `SolidInputState` tells the application what it may use. The first finger is the pointer. A pinch on a touchpad is passed on where Bevy reports it. |
 | Hiding | While the canvas is hidden or missing, the interface counts as occluded: timers run, but it neither paints nor has focus. |
 | Waking | A thread wakes a reactive application at the deadlines of the interface. |
@@ -59,6 +59,7 @@ order-independent transparency. What is left:
 ## 3. Clipping
 
 A mesh can have two rounded clips that reach it, which no page of Farseed exceeds.
+A ray still hits what only a rounded clip hides.
 A mesh that the shader cuts casts no shadow, and no mesh is part of Bevy's depth
 prepass, so effects that need it, such as ambient occlusion, do not see the interface.
 

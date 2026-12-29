@@ -38,7 +38,7 @@
 //! [`SolidUi::entity`] finds the entity of a component, to put meshes of the
 //! application on it. Views into another scene work as in two dimensions, with
 //! [`pert_ui_bevy::PertUiExternalTextures`]. For the desktop's clipboard, call
-//! [`pert_ui_bevy::PertUiHost::use_desktop_clipboard`].
+//! `pert_ui_bevy::PertUiHost::use_desktop_clipboard`.
 //!
 //! # Limits
 //!

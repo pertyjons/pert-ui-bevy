@@ -2,7 +2,7 @@
 
 use crate::{
     SolidDiagnostics, SolidError, SolidPointer,
-    input::{Eyes, Hud, claims},
+    input::{Eyes, Hud, claims, press},
 };
 use bevy_ecs::{
     entity::Entity,
@@ -12,6 +12,7 @@ use bevy_ecs::{
 };
 use bevy_input::touch::{TouchInput, TouchPhase};
 use bevy_shape::Ray3d;
+use bevy_window::WindowFocused;
 use pert_ui::{PointerButton, PointerKind};
 
 /// The finger that points, which is the first on the screen. The interface has one
@@ -40,23 +41,34 @@ pub(crate) enum Owner {
 pub(crate) fn touch(
     eyes: Eyes,
     mut touches: MessageReader<TouchInput>,
+    mut focus: MessageReader<WindowFocused>,
     mut pointer: SolidPointer,
     mut finger: ResMut<Finger>,
     hud: Res<Hud>,
     mut diagnostics: ResMut<SolidDiagnostics>,
 ) {
     finger.owner = finger.down.map(|down| down.owner);
-    let result = follow(&eyes, &mut touches, &mut pointer, &mut finger, *hud);
+    let result = follow(
+        &eyes,
+        (&mut touches, &mut focus),
+        &mut pointer,
+        &mut finger,
+        *hud,
+    );
     if let Err(error) = result {
         diagnostics.record(&error);
         touches.clear();
+        focus.clear();
         finger.down = None;
     }
 }
 
 fn follow(
     eyes: &Eyes,
-    touches: &mut MessageReader<TouchInput>,
+    (touches, focus): (
+        &mut MessageReader<TouchInput>,
+        &mut MessageReader<WindowFocused>,
+    ),
     pointer: &mut SolidPointer,
     finger: &mut Finger,
     hud: Hud,
@@ -70,8 +82,9 @@ fn follow(
         let ray = eyes.ray_at(event.window, event.position);
         let owner = match (event.phase, finger.down.map(|down| down.owner)) {
             (TouchPhase::Started, _) => {
-                let owner = match ray.filter(|_| !hud.wants_pointer) {
-                    Some(ray) if press(pointer, ray)? => Owner::Interface(ray),
+                let covered = hud.wants_pointer && eyes.is_primary(event.window);
+                let owner = match ray.filter(|_| !covered) {
+                    Some(ray) if land(pointer, ray)? => Owner::Interface(ray),
                     _ => Owner::Application,
                 };
                 if owner == Owner::Application {
@@ -109,8 +122,15 @@ fn follow(
             TouchPhase::Ended | TouchPhase::Canceled => None,
         };
     }
-    // Its window or camera can go away while it is down.
-    if let Some(down) = finger.down.filter(|down| !ours(down.window)) {
+    // Its window or camera can go away while it is down, and a window without focus
+    // may never report the end.
+    let lost: Vec<Entity> = focus
+        .read()
+        .filter(|event| !event.focused)
+        .map(|event| event.window)
+        .collect();
+    let gone = |down: &Down| !ours(down.window) || lost.contains(&down.window);
+    if let Some(down) = finger.down.filter(gone) {
         finger.down = None;
         if matches!(down.owner, Owner::Interface(_)) {
             pointer.leave()?;
@@ -121,9 +141,9 @@ fn follow(
 
 /// Returns whether the interface took it. A finger that it did not take is gone
 /// again, since it hovers over nothing.
-fn press(pointer: &mut SolidPointer, ray: Ray3d) -> Result<bool, SolidError> {
+fn land(pointer: &mut SolidPointer, ray: Ray3d) -> Result<bool, SolidError> {
     claims(pointer, ray, PointerKind::Move)?;
-    let taken = claims(pointer, ray, PointerKind::Press(PointerButton::Primary))?;
+    let taken = press(pointer, ray, PointerButton::Primary)?;
     if !taken {
         pointer.leave()?;
     }

@@ -63,11 +63,25 @@ mod height {
 const SMALL: f32 = 26.0;
 
 /// A mesh of the interface.
-#[derive(Clone, Copy, Component, Debug)]
+#[derive(Clone, Copy, Component, Debug, PartialEq)]
 pub(crate) struct SolidPiece {
     /// The component it belongs to, or the canvas.
     pub(crate) parent: Entity,
     pub(crate) rise: Rise,
+    /// What straight clips leave of it, in the space of the parent but with y down.
+    /// The mesh can be larger.
+    seen: Area,
+}
+
+impl SolidPiece {
+    /// Whether something at `local`, in the space of the parent, can be seen.
+    pub(crate) fn shows(&self, local: Vec3) -> bool {
+        /// Things at the edge count.
+        const EDGE: f32 = 0.5;
+        let [x, y, width, height] = self.seen;
+        (x - EDGE..=x + width + EDGE).contains(&local.x)
+            && (y - EDGE..=y + height + EDGE).contains(&-local.y)
+    }
 }
 
 /// A command among those of its component, in drawing order.
@@ -75,11 +89,10 @@ type PieceId = (Option<ComponentId>, u32);
 
 struct Piece {
     entity: Entity,
-    parent: Entity,
+    part: SolidPiece,
     mesh: Form,
     material: MaterialKey,
     at: Vec3,
-    rise: Rise,
 }
 
 struct Widget {
@@ -126,6 +139,8 @@ struct Wanted {
     /// From the upper left corner of the owner, with y up.
     at: Vec3,
     rise: Rise,
+    /// As in [`SolidPiece`].
+    seen: Area,
 }
 
 /// What the application decides about the look.
@@ -413,11 +428,14 @@ impl Shown {
                     (piece.mesh, piece.material) = (want.mesh, want.material);
                     stats.reshaped += 1;
                 }
-                if piece.rise != want.rise {
-                    let (parent, rise) = (piece.parent, want.rise);
-                    let mut entity = commands.entity(piece.entity);
-                    entity.insert(SolidPiece { parent, rise });
-                    piece.rise = rise;
+                let part = SolidPiece {
+                    parent: piece.part.parent,
+                    rise: want.rise,
+                    seen: want.seen,
+                };
+                if piece.part != part {
+                    commands.entity(piece.entity).insert(part);
+                    piece.part = part;
                 }
                 if piece.at != want.at {
                     commands.entity(piece.entity).insert(place);
@@ -428,8 +446,11 @@ impl Shown {
             }
             let owner = want.owner.and_then(|owner| self.widgets.get(&owner));
             let parent = owner.map_or(canvas, |widget| widget.entity);
-            let rise = want.rise;
-            let part = SolidPiece { parent, rise };
+            let part = SolidPiece {
+                parent,
+                rise: want.rise,
+                seen: want.seen,
+            };
             let mut entity = commands.spawn((look, place, part, ChildOf(parent)));
             if !want.material.casts_shadow() {
                 entity.insert(NotShadowCaster);
@@ -439,8 +460,7 @@ impl Shown {
                 mesh: want.mesh,
                 material: want.material,
                 at: want.at,
-                rise,
-                parent,
+                part,
             };
             self.pieces.insert(id, piece);
             stats.spawned += 1;
@@ -726,6 +746,10 @@ impl<'a> Builder<'a, '_> {
             let sizes = shape.signed(around, clip.inset().get());
             let taken = match &mut mesh {
                 Outline::Plate(own) => own.adopt(site.seen, around, sizes),
+                Outline::Frame(own) => {
+                    let mut needed = *own;
+                    needed.adopt(site.seen, around, sizes) && needed == *own
+                }
                 Outline::Whole | Outline::Straight => false,
             };
             let round = Round::new(edges(around), sizes);
@@ -851,11 +875,10 @@ impl<'a> Builder<'a, '_> {
             let area = if cut { site.whole } else { site.seen };
             let at = middle(area);
             // A border that is cut off is open where it was, and keeps its corners.
-            let mut corners = corners;
             let outline = if cut {
                 Outline::Whole
             } else {
-                Outline::Plate(&mut corners)
+                Outline::Frame(corners)
             };
             let clips = self.clips(site, at, outline);
             let form = Form::frame(size(area), corners, *width, thickness + height::BORDER);
@@ -1085,6 +1108,10 @@ impl<'a> Builder<'a, '_> {
             material,
             at: Vec3::new(at.x - x, y - at.y, z),
             rise,
+            seen: {
+                let [left, top, width, height] = site.seen;
+                [left - x, top - y, width, height]
+            },
         });
     }
 }
@@ -1098,6 +1125,9 @@ enum Outline<'a> {
     /// It ends at the straight ones, and a corner in the corner of a rounded one
     /// takes its shape, so that there is a wall there.
     Plate(&'a mut Corners),
+    /// The same, but a clip leaves it open, so it only ends with the corners that
+    /// it has.
+    Frame(Corners),
 }
 
 /// How a picture is shown.

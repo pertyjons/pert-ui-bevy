@@ -85,6 +85,7 @@ impl Plugin for PertUiSolidPlugin {
                 PreUpdate,
                 (
                     input::ask_hud,
+                    keyboard::focus,
                     touch::touch,
                     input::point,
                     keyboard::type_keys,

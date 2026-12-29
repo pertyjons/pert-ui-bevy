@@ -25,7 +25,9 @@ use bevy_input::{
 use bevy_math::Vec2;
 use bevy_shape::Ray3d;
 use bevy_transform::components::GlobalTransform;
-use bevy_window::{CursorIcon, PrimaryWindow, RequestRedraw, SystemCursorIcon, Window};
+use bevy_window::{
+    CursorIcon, PrimaryWindow, RequestRedraw, SystemCursorIcon, Window, WindowFocused,
+};
 use pert_ui::{Magnification, PointerButton, PointerKind, host::HostIntegration};
 use pert_ui_bevy::{PertUiInputState, map_cursor_icon};
 use pert_ui_scene::{Point, Rect};
@@ -130,6 +132,11 @@ impl Eyes<'_, '_> {
             })
     }
 
+    /// The ordinary interface is only in this one.
+    pub(crate) fn is_primary(&self, window: Entity) -> bool {
+        self.primary.contains(window)
+    }
+
     /// The window with the mouse in the view of a camera, and the ray there.
     fn ray(&self) -> Option<(Entity, Ray3d)> {
         self.front(|_, window| window.cursor_position())
@@ -153,6 +160,11 @@ impl Eyes<'_, '_> {
         rays.max_by_key(|(order, _)| *order).map(|(_, seen)| seen)
     }
 
+    /// Whether one of the windows has the keyboard.
+    pub(crate) fn has_focus(&self) -> bool {
+        self.all().any(|(_, window, ..)| window.focused)
+    }
+
     /// The camera of the window with the keyboard.
     fn reader(&self) -> Option<Eye<'_>> {
         let focused = self.all().filter(|(_, window, ..)| window.focused);
@@ -167,6 +179,7 @@ pub(crate) struct Mouse<'w, 's> {
     wheel: MessageReader<'w, 's, MouseWheel>,
     pinch: MessageReader<'w, 's, PinchGesture>,
     keys: MessageReader<'w, 's, KeyboardInput>,
+    focus: MessageReader<'w, 's, WindowFocused>,
     held: Res<'w, HeldKeys>,
     canvas: Option<Single<'w, 's, Ref<'static, GlobalTransform>, With<SolidCanvas>>>,
     stats: Res<'w, SolidStats>,
@@ -182,13 +195,15 @@ impl Mouse<'_, '_> {
         self.wheel.clear();
         self.pinch.clear();
         self.keys.clear();
+        self.focus.clear();
     }
 }
 
 /// What the mouse did in earlier updates.
 #[derive(Default)]
 pub(crate) struct MouseMemory {
-    ray: Option<Ray3d>,
+    /// Where it was, and in which window.
+    ray: Option<(Entity, Ray3d)>,
     updates: u64,
     /// Updates left until new meshes can be hit.
     fresh: u8,
@@ -197,8 +212,6 @@ pub(crate) struct MouseMemory {
     /// Whether there were any in this update, so that the release of the last one
     /// also belongs to the application.
     was_outside: bool,
-    /// Whether a window of the interface had the keyboard.
-    focused: bool,
     /// Whether the last event was for the interface.
     inside: bool,
 }
@@ -229,13 +242,13 @@ pub(crate) fn point(
 ) {
     if eyes.cameras.is_empty() {
         mouse.clear();
+        *memory = MouseMemory::default();
         return;
     }
     if let Some(owner) = mouse.finger.owner {
         mouse.clear();
         // The mouse has to point anew afterwards.
-        memory.ray = None;
-        memory.inside = false;
+        *memory = MouseMemory::default();
         let next = SolidInputState {
             wants_pointer: matches!(owner, Owner::Interface(_)),
             ..*state
@@ -262,20 +275,24 @@ fn follow(
     pointer: &mut SolidPointer,
     memory: &mut MouseMemory,
 ) -> Result<(), SolidError> {
-    let focused = eyes.all().any(|(_, window, ..)| window.focused);
-    if std::mem::replace(&mut memory.focused, focused) && !focused {
+    let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
+    let lost = mouse.focus.read();
+    if lost
+        .filter(|event| ours(event.window) && !event.focused)
+        .count()
+        > 0
+    {
         // Their releases may never arrive.
         memory.outside.clear();
     }
     memory.was_outside = !memory.outside.is_empty();
-    let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
     let mut held = mouse.held.clone();
     for event in mouse.keys.read().filter(|event| ours(event.window)) {
         held.follow(event);
     }
-    let covered = mouse.hud.wants_pointer;
-    let seen = eyes.ray().filter(|_| !covered || pointer.is_held());
-    let ray = seen.map(|(_, ray)| ray);
+    let covered = |window: Entity| mouse.hud.wants_pointer && eyes.is_primary(window);
+    let ray = eyes.ray();
+    let ray = ray.filter(|(window, _)| !covered(*window) || pointer.is_held());
     let updates = mouse.stats.updates();
     if memory.updates != updates {
         memory.updates = updates;
@@ -290,7 +307,7 @@ fn follow(
     // Beside the view, a drag goes on from where it was seen last.
     let last = memory.ray.filter(|_| pointer.is_held());
     let was_here = std::mem::replace(&mut memory.ray, ray.or(last)).is_some();
-    let Some(ray) = memory.ray else {
+    let Some((window, ray)) = memory.ray else {
         mouse.wheel.clear();
         mouse.pinch.clear();
         for event in mouse.buttons.read().filter(|event| ours(event.window)) {
@@ -308,7 +325,8 @@ fn follow(
         pointer.hold(held.modifiers())?;
         memory.inside = claims(pointer, ray, PointerKind::Move)?;
     }
-    let here = |window: Entity| seen.is_none_or(|(seen, _)| seen == window);
+    let here = |other: Entity| other == window;
+    let was_held = pointer.is_held();
     for event in mouse.buttons.read().filter(|event| ours(event.window)) {
         let button = pointer_button(event.button);
         let was_away = memory.take_back(button);
@@ -316,7 +334,7 @@ fn follow(
             ButtonState::Pressed => {
                 // While the application holds a button it gets the others too.
                 let away = !memory.outside.is_empty() || !here(event.window);
-                if away || !claims(pointer, ray, PointerKind::Press(button))? {
+                if away || !press(pointer, ray, button)? {
                     memory.give_away(button, pointer);
                 }
             }
@@ -325,6 +343,11 @@ fn follow(
                 claims(pointer, ray, PointerKind::Release(button))?;
             }
         }
+    }
+    if was_held && !pointer.is_held() {
+        // Finds out what is under it now, once the application has seen that this
+        // release was not its own.
+        memory.fresh = memory.fresh.max(1);
     }
     for event in mouse.wheel.read().filter(|event| here(event.window)) {
         let step = match event.unit {
@@ -339,8 +362,10 @@ fn follow(
         claims(pointer, ray, PointerKind::Scroll(down))?;
     }
     for PinchGesture(growth) in mouse.pinch.read() {
-        let factor = Magnification::new(1.0 + growth)?;
-        claims(pointer, ray, PointerKind::Pinch(factor))?;
+        // A step that would leave nothing is no error of the application.
+        if let Ok(factor) = Magnification::new(1.0 + growth) {
+            claims(pointer, ray, PointerKind::Pinch(factor))?;
+        }
     }
     Ok(())
 }
@@ -353,6 +378,21 @@ pub(crate) fn claims(
 ) -> Result<bool, SolidError> {
     let dispatch = pointer.dispatch(ray, kind)?;
     Ok(dispatch.is_some_and(|dispatch| dispatch.claimed_by_ui))
+}
+
+/// Presses a button and returns whether the interface took it.
+pub(crate) fn press(
+    pointer: &mut SolidPointer,
+    ray: Ray3d,
+    button: PointerButton,
+) -> Result<bool, SolidError> {
+    let taken = claims(pointer, ray, PointerKind::Press(button))?;
+    if !taken {
+        // The runtime also counts buttons that nothing took, and the release
+        // belongs to the application.
+        claims(pointer, ray, PointerKind::Release(button))?;
+    }
+    Ok(taken)
 }
 
 const fn pointer_button(button: MouseButton) -> PointerButton {
@@ -418,7 +458,7 @@ pub(crate) fn sync_window(
             }
             // The caret can be scrolled out of sight.
             (Composition::Active(id, _), None) => {
-                if runtime.focused().as_ref() == Some(id) {
+                if runtime.focused().as_ref() == Some(id) && eyes.reader().is_some() {
                     return;
                 }
                 true

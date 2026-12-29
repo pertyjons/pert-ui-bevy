@@ -3,6 +3,7 @@ use crate::{
     SolidPointer, SolidStats, SolidUi, SolidWidget,
     form::Corners,
     input::Hud,
+    keyboard::Composition,
     material::SolidMaterial,
     sync::{Rise, SolidPiece},
 };
@@ -48,6 +49,7 @@ use pert_ui::{
     prelude::{Align, Button, Column, Container, Element, IntoElement, Label, Signal},
 };
 use pert_ui_bevy::{PertUiExternalTextures, PertUiHost, TextureUpdate};
+use pert_ui_scene::DrawCommand;
 
 const PRESS: PointerKind = PointerKind::Press(PointerButton::Primary);
 const RELEASE: PointerKind = PointerKind::Release(PointerButton::Primary);
@@ -527,7 +529,9 @@ fn typing() -> (App, Entity, Signal<String>, Model) {
     let (tree, model) = describe(host.runtime_mut());
     let text = host.runtime().signal(String::new());
     let field = pert_ui::TextField::new(text.clone()).key("field");
-    let both = Column::new([field, tree]).key("both");
+    // The rest of the window lets the pointer through.
+    let both = Column::new([field, tree]).align(Align::Start);
+    let both = both.key("both").with_pass_through(true);
     host.mount_tree(both).unwrap();
     let (app, window) = seen(SolidUi::new(host));
     (app, window, text, model)
@@ -1070,6 +1074,8 @@ fn a_button_of_the_application_stays_with_it() {
     aim(&mut app, window, "add");
     for focused in [false, true] {
         app.world_mut().get_mut::<Window>(window).unwrap().focused = focused;
+        app.world_mut()
+            .write_message(WindowFocused { window, focused });
         app.update();
     }
     assert!(input_state(&app).wants_pointer());
@@ -1129,6 +1135,15 @@ fn a_hidden_canvas_is_out_of_reach() {
     click(&mut app, window, "add");
     assert_eq!(model.clicks.get().unwrap(), 0);
     assert_eq!(text.get().unwrap(), "");
+    // Nor does it take the key that moves focus.
+    key(
+        &mut app,
+        window,
+        BevyKey::Tab,
+        Key::Tab,
+        ButtonState::Pressed,
+    );
+    app.update();
     let state = input_state(&app);
     assert!(!state.wants_pointer() && !state.wants_keyboard());
     app.world_mut()
@@ -1174,6 +1189,14 @@ fn a_clip_is_only_left_to_corners_that_can_do_it() {
     assert!(!own.adopt(around, around, [-10.0; 4]));
     let mut own = Corners::new(Shape::rounded(Length::from_u16(20)));
     assert!(own.adopt(around, around, [-10.0; 4]));
+    // Nor when its box has no room for its own size.
+    let low = [0.0, 0.0, 100.0, 24.0];
+    assert!(!own.adopt(low, around, [-10.0, -10.0, 0.0, 0.0]));
+    // Beside the corner it would take too much, or something for nothing.
+    assert!(!square().adopt([1.0, 0.0, 98.0, 100.0], around, [10.0; 4]));
+    let mut own = square();
+    assert!(own.adopt([1.0, 1.0, 98.0, 98.0], around, [1.0; 4]));
+    assert_eq!(own, square());
 }
 
 /// A line that glows, whose shadow is not a box.
@@ -1263,4 +1286,192 @@ fn the_first_finger_is_the_pointer() {
     click(&mut app, window, "add");
     assert_eq!(model.clicks.get().unwrap(), 2);
     stats(&app);
+}
+
+#[test]
+fn a_button_that_nothing_took_is_not_held() {
+    use ButtonState::{Pressed, Released};
+    let (mut app, window, _, model) = typing();
+    let world = app.world_mut();
+    let mut canvases = world.query_filtered::<&GlobalTransform, With<SolidCanvas>>();
+    // The lower right corner of the interface has nothing in it.
+    let gap = canvases.single(world).unwrap();
+    let gap = gap.transform_point(Vec3::new(396.0, -296.0, 0.0));
+    let mut cameras = world.query::<(&Camera, &GlobalTransform)>();
+    let (camera, eye) = cameras.single(world).unwrap();
+    let gap = camera.world_to_viewport(eye, gap).unwrap();
+    let mut state = world.get_mut::<Window>(window).unwrap();
+    state.set_cursor_position(Some(gap));
+    for state in [Pressed, Released] {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Right,
+            state,
+            window,
+        });
+        app.update();
+        assert!(!input_state(&app).wants_pointer());
+    }
+    let buttons = |app: &App| {
+        let ui = app.world().non_send::<SolidUi>();
+        ui.host().runtime().interaction_state()
+    };
+    assert!(!buttons(&app).pointer_captured);
+    aim(&mut app, window, "add");
+    app.update();
+    app.update();
+    assert!(input_state(&app).wants_pointer());
+    click(&mut app, window, "add");
+    assert_eq!(model.clicks.get().unwrap(), 1);
+}
+
+#[test]
+fn a_click_can_move_focus_between_windows_of_the_interface() {
+    let (mut app, window, _, model) = typing();
+    aim(&mut app, window, "add");
+    app.update();
+    // Another window with a view had the keyboard until this click.
+    let other = Window {
+        focused: false,
+        ..Window::default()
+    };
+    let other = app.world_mut().spawn(other).id();
+    let target = RenderTarget::Window(bevy_window::WindowRef::Entity(other));
+    app.world_mut()
+        .spawn((SolidCamera, Camera::default(), target));
+    for (window, focused) in [(other, false), (window, true)] {
+        app.world_mut()
+            .write_message(WindowFocused { window, focused });
+    }
+    mouse(&mut app, window, ButtonState::Pressed);
+    app.update();
+    mouse(&mut app, window, ButtonState::Released);
+    app.update();
+    assert_eq!(model.clicks.get().unwrap(), 1);
+}
+
+#[test]
+fn an_input_method_that_is_silent_after_a_reset_still_works() {
+    let (mut app, window, text, _model) = typing();
+    let preedit = |value: &str| Ime::Preedit {
+        window,
+        value: value.into(),
+        cursor: None,
+    };
+    let composing = |app: &App| {
+        let ui = app.world().non_send::<SolidUi>();
+        ui.composing.clone()
+    };
+    click(&mut app, window, "field");
+    app.world_mut().write_message(preedit("に"));
+    app.update();
+    click(&mut app, window, "add");
+    assert_eq!(composing(&app), Composition::Resetting);
+    // It neither says that it was off nor that it is on again.
+    click(&mut app, window, "field");
+    app.world_mut().write_message(preedit("ひ"));
+    app.world_mut().write_message(preedit(""));
+    app.world_mut().write_message(Ime::Commit {
+        window,
+        value: "日".into(),
+    });
+    app.update();
+    assert_eq!(text.get().unwrap(), "日");
+    // Where text is, which an unfinished word changes.
+    let written = |app: &App| {
+        let ui = app.world().non_send::<SolidUi>();
+        let scene = ui.host().latest_frame().unwrap().scene();
+        let masks = scene.commands().iter().filter_map(|command| match command {
+            DrawCommand::DrawMask { rect, .. } => Some(rect.values()),
+            _ => None,
+        });
+        masks.collect::<Vec<_>>()
+    };
+    let before = written(&app);
+    // Turned off by the user in the middle of a word.
+    app.world_mut().write_message(preedit("に"));
+    app.update();
+    assert_ne!(written(&app), before);
+    app.world_mut().write_message(Ime::Disabled { window });
+    app.update();
+    assert_eq!(composing(&app), Composition::Idle);
+    assert_eq!(written(&app), before);
+}
+
+#[test]
+fn a_finger_that_is_never_lifted_does_not_lock_the_mouse() {
+    let (mut app, window, _, model) = typing();
+    aim(&mut app, window, "add");
+    let state = app.world().get::<Window>(window).unwrap();
+    let position = state.cursor_position().unwrap();
+    app.world_mut().write_message(TouchInput {
+        phase: TouchPhase::Started,
+        position,
+        window,
+        force: None,
+        id: 7,
+    });
+    app.update();
+    for focused in [false, true] {
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = focused;
+        app.world_mut()
+            .write_message(WindowFocused { window, focused });
+        app.update();
+    }
+    click(&mut app, window, "add");
+    assert_eq!(model.clicks.get().unwrap(), 1);
+}
+
+#[test]
+fn an_interface_is_not_used_from_behind() {
+    let (mut app, model) = app();
+    let button = widget(&mut app, "add");
+    let place = *app.world().get::<GlobalTransform>(button).unwrap();
+    // Plates have no back, but their edges can be seen from there.
+    for x in [0.2, 0.6, 1.0, 60.0] {
+        let behind = place.transform_point(Vec3::new(x + 40.0, -10.0, -400.0));
+        let front = place.transform_point(Vec3::new(x, -10.0, 5.0));
+        let ray = Ray3d::new(behind, Dir3::new(front - behind).unwrap());
+        for kind in [PointerKind::Move, PRESS, RELEASE] {
+            let send = move |mut pointer: SolidPointer| pointer.dispatch(ray, kind);
+            let sent = app.world_mut().run_system_once(send).unwrap();
+            assert_eq!(sent.unwrap(), None);
+        }
+    }
+    assert_eq!(model.clicks.get().unwrap(), 0);
+}
+
+/// A border that a clip leaves only the middle of.
+struct Cropped;
+
+impl Component for Cropped {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        let color = p.color(ColorRole::Primary);
+        p.with_clip(Rect::new(0.0, 30.0, 100.0, 40.0)?, |p| {
+            p.fill_ellipse(Rect::new(0.0, 0.0, 100.0, 100.0)?, color)?;
+            let area = Rect::new(10.0, 10.0, 80.0, 80.0)?;
+            let shape = pert_ui::Shape::rounded(Length::from_u16(8));
+            p.stroke_shape(area, shape, Length::from_u16(4), color)
+        })
+    }
+}
+
+#[test]
+fn a_ray_goes_through_what_a_clip_hides() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    host.mount_tree(Element::new("cropped", Cropped)).unwrap();
+    let mut app = show(host);
+    let mut pieces = app.world_mut().query::<(&SolidPiece, &Transform, &Aabb)>();
+    let mut larger = 0;
+    for (piece, place, bounds) in pieces.iter(app.world()) {
+        let top = place.translation.y + bounds.half_extents.y;
+        larger += usize::from(top > -29.0);
+        assert!(!piece.shows(Vec3::new(50.0, -12.0, 1.0)));
+        assert!(piece.shows(Vec3::new(50.0, -50.0, 1.0)));
+    }
+    assert_eq!(larger, 1, "the mesh of the border reaches outside the clip");
 }

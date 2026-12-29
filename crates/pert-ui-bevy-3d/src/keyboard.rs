@@ -28,27 +28,30 @@ use std::hash::BuildHasher;
 pub(crate) struct Typed<'w, 's> {
     keys: MessageReader<'w, 's, KeyboardInput>,
     ime: MessageReader<'w, 's, Ime>,
-    focus: MessageReader<'w, 's, WindowFocused>,
     /// The ordinary interface over the window, which comes first.
     hud: Res<'w, Hud>,
 }
 
 /// The modifiers that are down, as of the last update.
 #[derive(Clone, Debug, Default, Resource)]
-pub(crate) struct HeldKeys(Vec<BevyKey>);
+pub(crate) struct HeldKeys {
+    down: Vec<BevyKey>,
+    /// Whether a window lost focus in this update. Releases are not reported to it.
+    lost: bool,
+}
 
 impl HeldKeys {
     pub(crate) fn follow(&mut self, event: &KeyboardInput) {
         if is_modifier(event.key_code) {
-            self.0.retain(|key| *key != event.key_code);
+            self.down.retain(|key| *key != event.key_code);
             if event.state == ButtonState::Pressed {
-                self.0.push(event.key_code);
+                self.down.push(event.key_code);
             }
         }
     }
 
     pub(crate) fn modifiers(&self) -> Modifiers {
-        let any = |keys: [BevyKey; 2]| keys.iter().any(|key| self.0.contains(key));
+        let any = |keys: [BevyKey; 2]| keys.iter().any(|key| self.down.contains(key));
         Modifiers {
             shift: any([BevyKey::ShiftLeft, BevyKey::ShiftRight]),
             control: any([BevyKey::ControlLeft, BevyKey::ControlRight]),
@@ -67,7 +70,8 @@ pub(crate) enum Composition {
     Active(WidgetId, u64),
     /// The control or its session is gone. What comes of it is thrown away.
     Abandoned,
-    /// The same, and the input method has been told to start over.
+    /// The same, and the input method has been told to start over. Only something
+    /// new that it composes counts.
     Resetting,
 }
 
@@ -75,7 +79,36 @@ impl Typed<'_, '_> {
     fn clear(&mut self) {
         self.keys.clear();
         self.ime.clear();
-        self.focus.clear();
+    }
+}
+
+/// Tells the interface when it gets the keyboard, before anything is sent to it.
+/// That it lost it comes after the keys, in [`type_keys`].
+pub(crate) fn focus(
+    ui: Option<NonSendMut<SolidUi>>,
+    eyes: Eyes,
+    mut changes: MessageReader<WindowFocused>,
+    mut held: ResMut<HeldKeys>,
+    mut diagnostics: ResMut<SolidDiagnostics>,
+) {
+    let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
+    let lost = changes.read();
+    let lost = lost.filter(|change| ours(change.window) && !change.focused);
+    held.lost = lost.count() > 0;
+    let Some(mut ui) = ui else { return };
+    if !eyes.has_focus() || (ui.focused && !held.lost) {
+        return;
+    }
+    if ui.focused {
+        // Another window of the interface has it now, or the same one again.
+        ui.composing = Composition::Idle;
+        ui.host_mut().set_focused(false);
+    }
+    ui.focused = true;
+    ui.host_mut().set_focused(true);
+    // Gives focus back to its control, for the keys that follow.
+    if let Err(error) = ui.host_mut().flush_now() {
+        diagnostics.record(&error);
     }
 }
 
@@ -89,8 +122,9 @@ pub(crate) fn type_keys(
     mut diagnostics: ResMut<SolidDiagnostics>,
 ) {
     let (Some(mut ui), Some(_)) = (ui, eyes.all().next()) else {
+        // What was composed is given up in `sync_window`, which has the window.
         typed.clear();
-        held.0.clear();
+        *held = HeldKeys::default();
         state.set_if_neq(SolidInputState::default());
         return;
     };
@@ -98,7 +132,7 @@ pub(crate) fn type_keys(
     if let Err(error) = forward(&mut ui, &eyes, &mut typed, &mut held, &mut handled) {
         diagnostics.record(&error);
         typed.clear();
-        held.0.clear();
+        *held = HeldKeys::default();
         ui.composing = Composition::Idle;
         if let Err(error) = ui.host_mut().runtime_mut().cancel_input() {
             diagnostics.record(&error);
@@ -120,15 +154,10 @@ fn forward(
     held: &mut HeldKeys,
     handled: &mut bool,
 ) -> Result<(), SolidError> {
-    let covered = typed.hud.wants_keyboard;
+    let unseen = ui.is_unseen();
+    // Nobody can see what a hidden interface would do with a key.
+    let covered = |window: Entity| unseen || (typed.hud.wants_keyboard && eyes.is_primary(window));
     let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
-    let focused = eyes.all().any(|(_, window, ..)| window.focused);
-    if focused && !ui.focused {
-        ui.focused = true;
-        // Gives focus back to its control, for the keys that follow.
-        ui.host_mut().set_focused(true);
-        ui.host_mut().flush_now()?;
-    }
     if !typed.keys.is_empty() || !typed.ime.is_empty() {
         // Keeps the clock right for keys that are held or pressed twice.
         ui.host_mut().flush_now()?;
@@ -136,7 +165,7 @@ fn forward(
     for event in typed.keys.read().filter(|event| ours(event.window)) {
         held.follow(event);
         // It still gets releases, or a key could stay down.
-        if covered && event.state == ButtonState::Pressed {
+        if covered(event.window) && event.state == ButtonState::Pressed {
             continue;
         }
         *handled |= press(ui.host_mut().runtime_mut(), event, held.modifiers())?;
@@ -146,24 +175,21 @@ fn forward(
         | Ime::Commit { window, .. }
         | Ime::Enabled { window }
         | Ime::Disabled { window }) = event;
-        if ours(*window) && !covered {
+        // What it is up to still counts.
+        let news = matches!(event, Ime::Enabled { .. } | Ime::Disabled { .. });
+        if ours(*window) && (news || !covered(*window)) {
             compose(ui, event)?;
         }
     }
     // Last, so that what was typed before the window lost focus still arrives.
-    let lost = typed.focus.read();
-    let lost = lost.filter(|event| ours(event.window) && !event.focused);
-    if lost.count() > 0 || focused != ui.focused {
-        // Releases are not reported to a window without focus.
-        held.0.clear();
+    let focused = eyes.has_focus();
+    if held.lost || !focused {
+        *held = HeldKeys::default();
+    }
+    if !focused && ui.focused {
+        ui.focused = false;
         ui.composing = Composition::Idle;
-        ui.focused = focused;
         ui.host_mut().set_focused(false);
-        if focused {
-            // Another window of the interface has it now.
-            ui.host_mut().set_focused(true);
-            ui.host_mut().flush_now()?;
-        }
     }
     Ok(())
 }
@@ -221,7 +247,9 @@ fn compose(ui: &mut SolidUi, event: &Ime) -> Result<(), SolidError> {
     let recipient = recipient.map(|(control, state)| (control, state.session));
     match event {
         Ime::Preedit { value, cursor, .. } => {
-            if ui.composing == Composition::Idle
+            // An input method that was told to start over does not always say so.
+            let free = matches!(ui.composing, Composition::Idle | Composition::Resetting);
+            if free
                 && !value.is_empty()
                 && let Some((control, session)) = recipient
             {
@@ -251,7 +279,15 @@ fn compose(ui: &mut SolidUi, event: &Ime) -> Result<(), SolidError> {
                 runtime.text_input_to(&control, session, value)?;
             }
         }
-        Ime::Enabled { .. } | Ime::Disabled { .. } => ui.composing = Composition::Idle,
+        Ime::Enabled { .. } | Ime::Disabled { .. } => {
+            let before = std::mem::take(&mut ui.composing);
+            if let Composition::Active(control, session) = before {
+                let nothing = TextPreedit::new("", None)?;
+                let runtime = ui.host_mut().runtime_mut();
+                // `false` means that the control is gone, and the text with it.
+                runtime.text_preedit_to(&control, session, &nothing)?;
+            }
+        }
     }
     Ok(())
 }

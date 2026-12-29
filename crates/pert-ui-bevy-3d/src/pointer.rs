@@ -214,33 +214,43 @@ impl SolidPointer<'_, '_> {
 
     /// The nearest mesh, as its component and the place in the space of that.
     fn strike(&mut self, ray: Ray3d) -> Option<(Entity, Vec3)> {
+        self.facing(ray)?;
         let pieces = &self.pieces;
         let solid = |piece: &SolidPiece| piece.rise == Rise::Surface;
         let filter = |entity| pieces.get(entity).is_ok_and(solid);
+        // The first one can be a part that a clip hides.
         let settings = MeshRayCastSettings::default()
             .with_filter(&filter)
-            .with_visibility(RayCastVisibility::Visible);
-        let (piece, hit) = self.caster.cast_ray(ray, &settings).first()?;
-        let (parent, point) = (pieces.get(*piece).ok()?.parent, hit.point);
-        Some((parent, self.local_point(parent, point)?))
+            .with_visibility(RayCastVisibility::Visible)
+            .never_early_exit();
+        let hits = self.caster.cast_ray(ray, &settings).iter();
+        let hits: Vec<(Entity, Vec3)> = hits.map(|(piece, hit)| (*piece, hit.point)).collect();
+        hits.into_iter().find_map(|(piece, point)| {
+            let piece = self.pieces.get(piece).ok()?;
+            let local = self.local_point(piece.parent, point)?;
+            piece.shows(local).then_some((piece.parent, local))
+        })
+    }
+
+    /// The canvas, and which way it faces if `ray` comes from the front. From behind
+    /// there is nothing to use.
+    fn facing(&self, ray: Ray3d) -> Option<(Entity, Vec3)> {
+        let (canvas, visible) = self.canvas.single().ok()?;
+        let facing = self.places.get(canvas).ok()?.rotation() * Vec3::Z;
+        let front = visible.get() && ray.direction.dot(facing) < 0.0;
+        front.then_some((canvas, facing))
     }
 
     /// The place on the canvas behind everything. A component without anything to
     /// see can be there, such as the frame around a view into the scene.
     fn pass(&self, ray: Ray3d) -> Option<(Entity, Vec3)> {
-        let (canvas, visible) = self.canvas.single().ok()?;
-        if !visible.get() {
-            return None;
-        }
-        let place = self.places.get(canvas).ok()?;
-        let facing = place.rotation() * Vec3::Z;
-        let origin = place.translation();
+        let (canvas, facing) = self.facing(ray)?;
+        let origin = self.places.get(canvas).ok()?.translation();
         let hit = ray.plane_intersection_point(origin, InfinitePlane3d::new(facing))?;
         let local = self.local_point(canvas, hit)?;
         let size = self.ui.as_ref()?.host().latest_frame()?.scene().viewport();
-        let inside = (0.0..size.width()).contains(&local.x)
-            && (0.0..size.height()).contains(&-local.y)
-            && ray.direction.dot(facing) < 0.0;
+        let inside =
+            (0.0..size.width()).contains(&local.x) && (0.0..size.height()).contains(&-local.y);
         inside.then_some((canvas, local))
     }
 

@@ -20,7 +20,7 @@ const ARC_PART: f32 = 6.0;
 const CHAMFER: f32 = 1.6;
 /// How much of its size a cut corner loses for each pixel its box shrinks, which
 /// keeps the cut edge as far from the old one as the other edges are: 2 - √2.
-const CUT_LOSS: f32 = 0.586;
+const CUT_LOSS: f32 = 2.0 - std::f32::consts::SQRT_2;
 
 /// A length in steps of 1/256 pixel, so that forms can be compared and hashed.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -107,13 +107,17 @@ pub(crate) fn reaches_corner(area: Area, around: Area, sizes: [f32; 4]) -> bool 
 impl Turn {
     /// Takes away at least what a clip with a corner of `size` does, if one corner
     /// can do that and also what it did before. A cut corner has a negative size.
-    fn cover(&mut self, size: f32) -> bool {
+    /// None can be larger than `most`.
+    fn cover(&mut self, size: f32, most: f32) -> bool {
+        if size.abs() > most {
+            return false;
+        }
         let clip = if size > 0.0 {
             Self::Round(Step::new(size))
         } else {
             Self::Cut(Step::new(-size))
         };
-        let (own, size) = (self.size(), size.abs());
+        let (own, size) = (self.size().min(most), size.abs());
         match (*self, clip) {
             (Self::Square, _) => *self = clip,
             (Self::Round(_), Self::Round(_)) | (Self::Cut(_), Self::Cut(_)) => {
@@ -136,6 +140,13 @@ impl Corners {
     pub(crate) fn adopt(&mut self, area: Area, around: Area, sizes: [f32; 4]) -> bool {
         /// As far as a border can be from the clip inside it.
         const NEAR: f32 = 1.1;
+        const EVEN: f32 = 0.1;
+        const INWARD: [Vec2; 4] = [
+            Vec2::new(1.0, 1.0),
+            Vec2::new(-1.0, 1.0),
+            Vec2::new(-1.0, -1.0),
+            Vec2::new(1.0, -1.0),
+        ];
         let most = area[2].min(area[3]) / 2.0;
         let mut enough = true;
         let ends = corners_of(area).into_iter().zip(corners_of(around));
@@ -144,12 +155,20 @@ impl Corners {
             if size == 0.0 {
                 continue;
             }
-            let near = (corner - outer).abs().max_element() < NEAR;
-            // A low form has no room for a large corner.
-            let taken = near && size.abs() <= most && self.0[i].cover(size);
             let mut alone = [0.0; 4];
             alone[i] = size;
-            enough &= taken || !reaches_corner(area, around, alone);
+            if !reaches_corner(area, around, alone) {
+                continue;
+            }
+            let inward = (corner - outer) * INWARD[i];
+            // With the same distance both ways, a corner around the same middle fits.
+            let near = inward.abs().max_element() < NEAR && (inward.x - inward.y).abs() < EVEN;
+            let size = if size > 0.0 {
+                (size - inward.x).max(0.0)
+            } else {
+                (size + inward.x * 2.0).min(0.0)
+            };
+            enough &= near && self.0[i].cover(size, most);
         }
         enough
     }

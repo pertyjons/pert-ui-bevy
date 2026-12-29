@@ -95,6 +95,10 @@ impl SolidUi {
         self.host.set_occluded(unseen)
     }
 
+    pub(crate) const fn is_unseen(&self) -> bool {
+        self.unseen
+    }
+
     /// Forgets the entities, which are gone.
     pub(crate) fn forget(&mut self) {
         self.tree = Tree::default();
