@@ -35,13 +35,23 @@
 //!     .run();
 //! ```
 //!
+//! [`SolidUi::entity`] finds the entity of a component, to put meshes of the
+//! application on it. Views into another scene work as in two dimensions, with
+//! [`pert_ui_bevy::PertUiExternalTextures`]. For the desktop's clipboard, call
+//! [`pert_ui_bevy::PertUiHost::use_desktop_clipboard`].
+//!
 //! # Limits
 //!
 //! - Text, icons and vector paths are flat pictures, sharp up to the scale of the
-//!   host's viewport.
+//!   host's viewport. They are not lit.
 //! - Translucent parts are drawn in the right order among themselves, from the
-//!   front, but always after other translucent things in the scene.
-//! - [`SolidStats::unsupported`] counts what could not be shown.
+//!   front, but always after other translucent things in the scene. From behind,
+//!   the order is wrong.
+//! - Dark shadows are left to the lights of the scene. Light ones glow.
+//! - At most two rounded clips around a mesh. [`SolidStats::unsupported`] counts
+//!   the others, and what else could not be shown.
+//! - Bevy does not say what a key types without modifiers, so a shortcut on shifted
+//!   punctuation is not recognized.
 //! - Touches do not reach the interface.
 //!
 //! See `plans/solid-3d-plan.md` for what is planned.

@@ -98,7 +98,8 @@ painter.draw_external_texture(
 [`crates/pert-ui-bevy-3d`](crates/pert-ui-bevy-3d/README.md) is an experiment that
 skips the 2D picture: components become entities and drawing commands become
 meshes, lit by the scene. It is a separate crate, so this one does not need Bevy's
-PBR renderer.
+PBR renderer. An application that owns a `PertUiHost` itself, as that crate and the
+`cube` example do, has `PertUiWaker` to wake a reactive event loop for it.
 
 ## Quick check
 

@@ -54,7 +54,6 @@ fn main() -> AppExit {
         }),
         PertUiSolidPlugin,
     ))
-    .init_resource::<PertUiExternalTextures>()
     .insert_resource(ClearColor(Color::srgb(0.05, 0.06, 0.08)))
     .add_systems(Startup, (spawn, mount))
     .add_systems(Update, (turn_view, spin));

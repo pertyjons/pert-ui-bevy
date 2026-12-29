@@ -4040,7 +4040,7 @@ dependencies = [
 
 [[package]]
 name = "pert-ui-bevy"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -4063,7 +4063,7 @@ dependencies = [
 
 [[package]]
 name = "pert-ui-bevy-web-demos"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "bevy",
  "pert-ui",

@@ -12,18 +12,24 @@ a crate of its own, so that 2D applications do not build Bevy's PBR renderer.
 
 ## Status
 
-The first step works: a mapping from 2D to 3D through the public API of `pert-ui`.
-`cargo run -p pert-ui-bevy-3d --example farseed_3d` shows all pages of Farseed.
+An interface can be seen and used in 3D through the public API of `pert-ui`.
+`cargo run -p pert-ui-bevy-3d --example farseed_3d` shows all pages of Farseed, and
+`--example controls` the ordinary controls.
 
 | Part | How it works today |
 |---|---|
-| Tree | One entity for each visible component with a box, keyed by its inspection ID. |
+| Tree | One entity for each visible component with a box, keyed by its inspection ID. `SolidUi::entity` finds it, for things of the application. |
 | Owner of a command | A guess: the smallest component around it. See below. |
 | Height | A command lies on the highest thing it covers. A border alone covers only its edges. Popups start 40 pixels up. |
 | Forms | Chamfered plates, raised borders, half tubes for arcs, prisms for triangles. Buttons are thicker than panels. |
-| Text, vectors, images | Flat unlit pictures of the coverage. |
+| Text, vectors, images, external textures | Flat unlit pictures with smaller copies for a distance. |
+| Material | An own one, for Bevy's lighting, clips and gradients. Gradients follow `pert-ui` for each pixel. |
+| Clips | Plates and pictures are cut to straight clips, and a plate takes the corner of a rounded one. The shader does the rest. |
+| Shadows | Those of the lights. A shadow with a light color becomes a glow. |
 | Updates | Only meshes whose form, color or place differs are touched. A static interface costs no paint, query or upload. |
-| Pointer | A ray hits a mesh, and is taken back to the plane through the transform of its component. A drag goes on in the plane it began in. |
+| Pointer | A ray hits a mesh, or the plane of the canvas, and is taken back to the plane of the interface. A drag goes on in the plane it began in. |
+| Mouse, keyboard, input method, cursor | From the window of a `SolidCamera`. `SolidInputState` tells the application what it may use. |
+| Waking | A thread wakes a reactive application at the deadlines of the interface. |
 
 ## 1. Exact owners (needs a change in `pert-ui`)
 
@@ -40,35 +46,25 @@ where captured commands are composed. With it, `Tree::owner` disappears.
 ## 2. Transparency
 
 Bevy sorts transparent meshes by their middle, which is wrong for a small thing on a
-large one. The options:
+large one. The material therefore adds its place in the drawing order to the depth
+that Bevy sorts by, times the size of the whole interface. That keeps MSAA, unlike
+order-independent transparency. What is left:
 
-| Option | For | Against |
-|---|---|---|
-| `OrderIndependentTransparencySettings` on the camera (today, in the example) | Right order, no work here | Excludes MSAA, so edges are jagged. Costs memory and time for each pixel. |
-| `StandardMaterial::depth_bias` from the drawing order | Keeps MSAA | A render pipeline for each distinct value, and the order holds only from the front. |
-| Own material that sorts by the drawing order | Keeps MSAA, exact from the front | More code, and wrong from behind. |
-| Opaque panels, with only text blended | Fast, and nothing to sort but text | Changes the look of glass themes. |
-
-Next step: try FXAA or SMAA after the ordering, since that could settle it without
-new code here. Otherwise build the own material.
+- The interface comes after every other translucent thing in the scene, also those
+  in front of it. Sorting inside the render phase, with one place for the whole
+  interface, would fix that and the order from behind.
+- A see-through panel shows the things behind it, but they are not blurred.
 
 ## 3. Clipping
 
-- A straight clip cuts the box of a command. A cut side gets square corners, and
-  its border follows the cut instead of leaving the picture.
-- Arcs and triangles ignore their clips.
-- Rounded clips around several components are ignored and counted in
-  `SolidStats::unsupported`.
-
-Bevy's PBR has no clip planes, so all three need a fragment shader: a
-`MaterialExtension` with the clip box, its corners and its plane, which discards
-what is outside. It should be shared with the own material of step 2, if that is
-built. Discarding also has to apply to the shadow pass.
+A mesh can have two rounded clips that reach it, which no page of Farseed exceeds.
+A mesh that the shader cuts casts no shadow.
 
 ## 4. Text
 
 Text is a picture at the scale of the host's viewport, so it blurs up close and
-lies flat. Letters with depth need outlines, but a scene has only coverage. In order:
+lies flat. Letters with depth need outlines, but a scene has only coverage. The
+examples use a fixed scale of 2. In order:
 
 1. Choose the scale of the viewport from the distance to the camera, in steps.
 2. Distance fields from the coverage, which stay sharp closer up.
@@ -80,21 +76,31 @@ before text does.
 
 ## 5. Speed
 
-On an Intel UHD 770 with a debug build at 1600x1000, frames took 35 to 60 ms while
-other builds were running. The same setting gave 47 and 60 ms, so these numbers are
-only a hint. Without the transparency order and shadows it was 28 ms. To do:
+A release build on an Intel UHD 770 at 1600x1000 with 4x MSAA and one shadow map
+took 11 to 12 ms for each frame of the planet page, and 8 to 10 ms without shadows.
+The scene without the interface took 4 ms. Bevy's four default shadow maps made it
+20 ms. Other programs were running, so these are hints. To do:
 
-- Measure on an idle machine with a release build, CPU and GPU apart.
-- Batch: a mesh for each form and size prevents instancing. A unit plate that a
-  shader stretches would let most of the interface be one draw.
+- Batch: a mesh for each form and size, and a material for each color and place in a
+  gradient, prevent instancing. A unit plate that a shader stretches would let most
+  of the interface be one draw.
 - `Stack` compares each command with all before it. Fine for hundreds of commands,
   not for tens of thousands.
 
 ## 6. Also missing
 
-- Keyboard and text input. The 2D plugin owns that routing for the window.
-- External textures, so views into a Bevy scene are empty.
-- Sweep gradients get their mean color, and gradients with several stops are only
-  sampled at the points of the mesh.
-- Waking a reactive application for the deadlines of the interface.
+- Touch, and accessibility.
+- The names of what is under a pointer that is not the mouse, for controllers.
+- Several interfaces at the same time. There is one `SolidUi`.
 - A look at `wasm32`, macOS and Windows. None has been tried.
+
+## 7. Wishes for `pert-ui`
+
+In order of what they would give:
+
+1. The inspection ID behind each command (step 1).
+2. Outlines of glyphs, for letters with depth (step 4).
+3. A key for a vector that also covers whether it is filled or drawn as a line.
+   `VectorGeometry::content_key` covers the path, so hits have to be compared.
+4. The presentation layer of a component as a type. Today it is a text among the
+   inspection properties, and this crate depends on its name to raise popups.

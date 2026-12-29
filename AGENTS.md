@@ -70,8 +70,10 @@ interface as solid entities instead of a texture. It owns its own `PertUiHost` i
 `SolidUi`, since its pointer comes from rays and its size not from the window. Only
 public API of this crate and `pert-ui` is used there. `sync.rs` turns a new
 revision into entities, `tree.rs` guesses the component behind each command,
-`stack.rs` gives heights, and `pointer.rs` takes rays back to the plane. Its example
-compiles the panels of `examples/farseed`, so changes there affect it.
+`stack.rs` gives heights, `material.rs` and `solid.wesl` draw, `pointer.rs` takes
+rays back to the plane, and `input.rs` and `keyboard.rs` pass on what a window with a
+`SolidCamera` gets. Its example compiles the panels of `examples/farseed`, so changes
+there affect it.
 
 ## Invariants
 
@@ -196,6 +198,7 @@ cargo test --example farseed                # the tests of that example; also cu
 cargo run --example farseed                 # the showcase; -- 1234 --1984 --bridge, --flight, --galaxy, --market, --ship, --about
 cargo test -p pert-ui-bevy-3d               # the 3D crate; the root commands skip it
 cargo run -p pert-ui-bevy-3d --example farseed_3d    # Farseed as solid entities; -- --market
+cargo run -p pert-ui-bevy-3d --example controls      # ordinary controls and a live camera view
 cargo test gpu -- --ignored                 # needs a GPU: device, size, and the picture against the CPU's
 cargo run --example preview                 # a camera inside the UI
 cargo run --example cube                    # panels on the sides of the cube they edit
