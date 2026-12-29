@@ -58,6 +58,9 @@ use std::{path::PathBuf, time::Duration};
 use survey::{Seed, Survey};
 use theme::Era;
 
+/// The versions this very build was resolved to.
+const LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock"));
+
 /// How the demo starts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Resource)]
 struct Opening {

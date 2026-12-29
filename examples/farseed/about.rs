@@ -15,9 +15,6 @@ pub(crate) const FRAME: &str = "about-window";
 /// Key of the part of the window that is left to the text.
 pub(crate) const OPENING: &str = "opening";
 
-/// The versions this very build was resolved to.
-const LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock"));
-
 /// Something the demo is made of.
 struct Part {
     package: &'static str,
@@ -41,7 +38,7 @@ const PARTS: [Part; 3] = [
 
 /// The version of `package` in the lock file.
 pub(crate) fn version(package: &str) -> Option<&'static str> {
-    let mut lines = LOCK.lines();
+    let mut lines = super::LOCK.lines();
     let quoted = |line: &'static str, key: &str| {
         line.strip_prefix(key)?
             .strip_prefix(" = \"")?

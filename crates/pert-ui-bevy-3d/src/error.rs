@@ -1,0 +1,21 @@
+//! Typed errors of the solid interface.
+
+use thiserror::Error;
+
+/// Why the interface could not be shown or used.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum SolidError {
+    /// The host could not update or paint.
+    #[error(transparent)]
+    Host(#[from] pert_ui_bevy::PertUiBevyError),
+    /// The runtime refused an event.
+    #[error(transparent)]
+    Runtime(#[from] pert_ui::RuntimeError),
+    /// A vector path could not be covered.
+    #[error(transparent)]
+    Scene(#[from] pert_ui_scene::SceneError),
+    /// A ray gave a place that is not finite.
+    #[error(transparent)]
+    Geometry(#[from] pert_ui_scene::GeometryError),
+}

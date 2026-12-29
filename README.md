@@ -93,6 +93,13 @@ painter.draw_external_texture(
   black with `Opaque`). Unsupported GPU inputs and direct self-reference
   also report errors in `PertUiDiagnostics`. There is no GPU readback.
 
+## Solid interfaces in 3D
+
+[`crates/pert-ui-bevy-3d`](crates/pert-ui-bevy-3d/README.md) is an experiment that
+skips the 2D picture: components become entities and drawing commands become
+meshes, lit by the scene. It is a separate crate, so this one does not need Bevy's
+PBR renderer.
+
 ## Quick check
 
 ```bash

@@ -1,0 +1,46 @@
+[package]
+name = "pert-ui-bevy-3d"
+description = "Experimental: pert-ui interfaces as solid 3D entities in Bevy 0.20"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/pertyjons/pert-ui-bevy"
+readme = "README.md"
+publish = false
+
+[dependencies]
+pert-ui = { git = "https://github.com/pertyjons/pert-ui", default-features = false }
+pert-ui-bevy = { path = "../..", default-features = false }
+pert-ui-scene = { git = "https://github.com/pertyjons/pert-ui" }
+thiserror = "2.0.24"
+
+bevy_app = { version = "0.20.1", default-features = false }
+bevy_asset = { version = "0.20.1", default-features = false }
+bevy_camera = { version = "0.20.1", default-features = false }
+bevy_color = { version = "0.20.1", default-features = false }
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
+bevy_image = { version = "0.20.1", default-features = false }
+bevy_log = { version = "0.20.1", default-features = false }
+bevy_material = { version = "0.20.1", default-features = false }
+bevy_math = { version = "0.20.1", default-features = false }
+bevy_mesh = { version = "0.20.1", default-features = false }
+bevy_pbr = { version = "0.20.1", default-features = false }
+bevy_picking = { version = "0.20.1", default-features = false, features = ["mesh_picking"] }
+bevy_platform = { version = "0.20.1", default-features = false, features = ["std"] }
+bevy_render = { version = "0.20.1", default-features = false }
+bevy_shape = { version = "0.20.1", default-features = false }
+bevy_time = { version = "0.20.1", default-features = false }
+bevy_transform = { version = "0.20.1", default-features = false }
+bevy_window = { version = "0.20.1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["3d", "png", "wayland", "x11"] }
+# For the scenes that come along with the panels of `farseed`.
+pert-ui-bevy = { path = "../..", default-features = false, features = ["cpu", "gpu"] }
+pert-ui-extras = { git = "https://github.com/pertyjons/pert-ui", features = ["plot"] }
+# Opens the links in `farseed`, whose modules `farseed_3d` shares.
+webbrowser = "1.2.8"
+
+[lints]
+workspace = true

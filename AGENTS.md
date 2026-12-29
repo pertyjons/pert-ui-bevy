@@ -20,6 +20,7 @@ Read the governing document before changing an area:
 |---|---|
 | Systems, schedules, plugin wiring, assets, render world, waking | [docs/bevy-best-practices.md](docs/bevy-best-practices.md) |
 | Architecture, verified Bevy/`pert-ui` constraints, roadmap | [plans/bevy-0.20-plugin-plan.md](plans/bevy-0.20-plugin-plan.md) |
+| `crates/pert-ui-bevy-3d` | [plans/solid-3d-plan.md](plans/solid-3d-plan.md) |
 | Plan index and status | [plans/README.md](plans/README.md) |
 | `pert-ui` host contract and engine rules | `AGENTS.md` in the `pert-ui` repository, which routes to its own docs |
 
@@ -63,6 +64,14 @@ nothing without one. IME integration is missing.
 run the same demos, and page-specific code in that package. On `wasm32` the
 library has no wake thread and no clipboard. Browsers must offer WebGPU: WebGL 2 is
 deliberately not supported, so report it as an error and add no workaround.
+
+`crates/pert-ui-bevy-3d` is an unpublished experiment in the same workspace: the
+interface as solid entities instead of a texture. It owns its own `PertUiHost` in
+`SolidUi`, since its pointer comes from rays and its size not from the window. Only
+public API of this crate and `pert-ui` is used there. `sync.rs` turns a new
+revision into entities, `tree.rs` guesses the component behind each command,
+`stack.rs` gives heights, and `pointer.rs` takes rays back to the plane. Its example
+compiles the panels of `examples/farseed`, so changes there affect it.
 
 ## Invariants
 
@@ -167,7 +176,7 @@ These follow `AGENTS.md` of `pert-ui`, adapted to this crate.
 - Rustdoc describes current behavior. Design history belongs in `plans/`.
 - Test observable behavior and contracts. Do not restate constants or mirror the
   implementation's own logic.
-- Tests live in `src/tests.rs`, or in `tests.rs` beside an example's `main.rs`,
+- Tests live in `src/tests.rs` of each crate, or in `tests.rs` beside an example's `main.rs`,
   never inline in production modules. Use
   `PertUiHost::tick_at` with explicit timestamps and `FontSource::none()` or
   the fonts in `examples/assets/fonts`, so tests depend on neither time nor installed fonts.
@@ -185,6 +194,8 @@ cargo test
 cargo test host_paints_only_when_damaged    # single test, by name substring
 cargo test --example farseed                # the tests of that example; also cube
 cargo run --example farseed                 # the showcase; -- 1234 --1984 --bridge, --flight, --galaxy, --market, --ship, --about
+cargo test -p pert-ui-bevy-3d               # the 3D crate; the root commands skip it
+cargo run -p pert-ui-bevy-3d --example farseed_3d    # Farseed as solid entities; -- --market
 cargo test gpu -- --ignored                 # needs a GPU: device, size, and the picture against the CPU's
 cargo run --example preview                 # a camera inside the UI
 cargo run --example cube                    # panels on the sides of the cube they edit
@@ -197,6 +208,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | Markdown only | Links resolve, `git diff --check`, consistency with the code. |
 | Ordinary implementation | Format, Clippy, tests, rustdoc. |
 | Features, dependencies or `#[cfg]` code | The above plus the reduced feature sets below. |
+| `crates/pert-ui-bevy-3d`, or `examples/farseed` | Format, and Clippy, tests and rustdoc with `-p pert-ui-bevy-3d`. |
 | `apps/web-demos`, examples or `wasm32` code | The above plus the web checks below, and a look at the demos in a browser. |
 | Windowing, input or rendering | The above plus the ignored GPU tests and a run in a real window; headless tests do not establish native behavior. State it when that was not done. |
 
