@@ -29,7 +29,7 @@ mod market;
 #[path = "../../../../examples/farseed/outfit.rs"]
 mod outfit;
 #[path = "../../../../examples/farseed/scene.rs"]
-mod scene;
+pub(crate) mod scene;
 #[path = "../../../../examples/farseed/ship.rs"]
 mod ship;
 #[path = "../../../../examples/farseed/survey.rs"]

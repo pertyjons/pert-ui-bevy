@@ -6,23 +6,25 @@
 //! ```
 //!
 //! The other pages are `--bridge`, `--flight`, `--galaxy`, `--ship` and `--about`.
-//! Views into the scene of `farseed`, such as the planet, are empty here.
+//! The planet is a mesh of the example on a component of the interface. The other
+//! views into the scene of `farseed` are empty here.
 //!
-//! Use the panels as usual. Drag with the right button to turn them, hold Ctrl
-//! and scroll to come closer, and hold E or Q to pull the layers apart or push
+//! Use the panels as usual. Drag with the right button to turn them, hold W or S
+//! to come closer or go away, and hold E or Q to pull the layers apart or push
 //! them together. R goes back to the start. Set `PERT_UI_SCREENSHOT` to a PNG
 //! path to save a screenshot and exit; it also prints how long frames take.
 
-#[expect(dead_code, reason = "the scenes of the example are not shown")]
+#[expect(dead_code, reason = "most scenes of the example are not shown")]
 mod farseed;
+mod planet;
 
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
+    input::mouse::AccumulatedMouseMotion,
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
     time::Real,
-    window::PrimaryWindow,
+    window::PresentMode,
 };
 use farseed::{
     console::{Console, Page},
@@ -30,11 +32,11 @@ use farseed::{
     terrain::{Globe, Terrain},
     theme::Era,
 };
-use pert_ui::{FontSource, PointerButton, PointerKind, prelude::Point};
+use pert_ui::FontSource;
 use pert_ui_bevy::PertUiHost;
 use pert_ui_bevy_3d::{
-    PertUiSolidPlugin, SolidCanvas, SolidDiagnostics, SolidLayout, SolidPointer, SolidStats,
-    SolidUi,
+    PertUiSolidPlugin, SolidCamera, SolidCanvas, SolidDiagnostics, SolidInputState, SolidLayout,
+    SolidStats, SolidUi,
 };
 use std::path::PathBuf;
 
@@ -89,12 +91,19 @@ fn main() -> Result<AppExit, String> {
             _ => return Err(format!("{argument}: there is no such page")),
         };
     }
+    let screenshot = std::env::var_os("PERT_UI_SCREENSHOT");
     let mut app = App::new();
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Farseed in 3D".into(),
                 resolution: (1600, 1000).into(),
+                // Waiting for the screen would hide how long frames take.
+                present_mode: if screenshot.is_some() {
+                    PresentMode::AutoNoVsync
+                } else {
+                    PresentMode::AutoVsync
+                },
                 ..default()
             }),
             ..default()
@@ -103,9 +112,10 @@ fn main() -> Result<AppExit, String> {
     ))
     .insert_resource(ClearColor(Color::srgb(0.02, 0.025, 0.04)))
     .insert_resource(Opening(page))
+    .init_resource::<planet::PlanetShown>()
     .add_systems(Startup, (spawn, mount))
-    .add_systems(Update, (look, point, travel).chain());
-    if let Some(path) = std::env::var_os("PERT_UI_SCREENSHOT") {
+    .add_systems(Update, (look, travel, planet::place, planet::turn).chain());
+    if let Some(path) = screenshot {
         app.insert_resource(ScreenshotPath(path.into()))
             .add_systems(Update, take_screenshot);
     }
@@ -129,6 +139,7 @@ fn spawn(mut commands: Commands) {
     let orbit = Orbit::default();
     commands.spawn((
         Camera3d::default(),
+        SolidCamera,
         orbit.place(),
         orbit,
         AmbientLight {
@@ -146,6 +157,7 @@ fn mount(world: &mut World) -> Result {
     // The console brings the only fonts.
     let mut host = PertUiHost::new(FontSource::none());
     let physical = SIZE * SHARPNESS;
+    host.use_desktop_clipboard()?;
     host.sync_viewport(physical.x, physical.y, f64::from(SHARPNESS))?;
     let console = Console::mount(&mut host, &Survey::new(Seed::HOME), Era::Survey, page)?;
     world.insert_non_send(SolidUi::new(host));
@@ -182,59 +194,31 @@ fn look(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
-    wheel: Res<AccumulatedMouseScroll>,
+    input: Res<SolidInputState>,
     time: Res<Time>,
     eye: Single<(&mut Orbit, &mut Transform)>,
     mut layout: ResMut<SolidLayout>,
 ) {
     let (mut orbit, mut transform) = eye.into_inner();
-    let pull = f32::from(keys.pressed(KeyCode::KeyE)) - f32::from(keys.pressed(KeyCode::KeyQ));
+    // Letters that are typed into a field do not move the camera.
+    let pressed = |key| f32::from(!input.text_input_active() && keys.pressed(key));
+    let pull = pressed(KeyCode::KeyE) - pressed(KeyCode::KeyQ);
     let mut spread = layout.spread() + pull * time.delta_secs() * MOST_SPREAD / 2.0;
     if buttons.pressed(MouseButton::Right) {
         orbit.yaw -= motion.delta.x * 0.005;
         orbit.pitch = (orbit.pitch + motion.delta.y * 0.005).clamp(-1.4, 1.4);
     }
-    if keys.pressed(KeyCode::ControlLeft) {
-        let step = wheel.delta.y.clamp(-3.0, 3.0) * 0.08;
-        orbit.distance = (orbit.distance * (-step).exp()).clamp(2.0, 30.0);
+    let step = pressed(KeyCode::KeyS) - pressed(KeyCode::KeyW);
+    if step != 0.0 {
+        let closer = (step * time.delta_secs()).exp();
+        orbit.distance = (orbit.distance * closer).clamp(2.0, 30.0);
     }
-    if keys.just_pressed(KeyCode::KeyR) {
+    if keys.just_pressed(KeyCode::KeyR) && !input.text_input_active() {
         *orbit = Orbit::default();
         spread = 0.0;
     }
     layout.set_if_neq(SolidLayout::default().with_spread(spread.min(MOST_SPREAD)));
     transform.set_if_neq(orbit.place());
-}
-
-fn point(
-    window: Single<&Window, With<PrimaryWindow>>,
-    eye: Single<(&Camera, &GlobalTransform), With<Orbit>>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    wheel: Res<AccumulatedMouseScroll>,
-    mut pointer: SolidPointer,
-) -> Result {
-    let (camera, place) = *eye;
-    let at = window.cursor_position();
-    let Some(ray) = at.and_then(|at| camera.viewport_to_world(place, at).ok()) else {
-        return Ok(pointer.leave()?);
-    };
-    pointer.dispatch(ray, PointerKind::Move)?;
-    if buttons.just_pressed(MouseButton::Left) {
-        pointer.dispatch(ray, PointerKind::Press(PointerButton::Primary))?;
-    }
-    if buttons.just_released(MouseButton::Left) {
-        pointer.dispatch(ray, PointerKind::Release(PointerButton::Primary))?;
-    }
-    if wheel.delta.y != 0.0 && !keys.pressed(KeyCode::ControlLeft) {
-        let step = match wheel.unit {
-            MouseScrollUnit::Line => 40.0,
-            MouseScrollUnit::Pixel => 1.0,
-        };
-        let down = Point::new(0.0, -wheel.delta.y * step)?;
-        pointer.dispatch(ray, PointerKind::Scroll(down))?;
-    }
-    Ok(())
 }
 
 #[derive(Resource)]

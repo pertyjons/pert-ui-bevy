@@ -31,9 +31,9 @@ use bevy_transform::{
 use bevy_window::{CursorIcon, Ime, PrimaryWindow, Window};
 use pert_ui::host::HostIntegration;
 use pert_ui::{
-    ApplicationError, FontData, FontSource, Gradient, Parameter, ParameterHost, ParameterId,
-    ParameterSpec, PointerButton, PointerDispatch, PointerKind, Runtime, RuntimeError, Select,
-    Slider,
+    ApplicationError, FontData, FontSource, Gradient, InputOutcome, Parameter, ParameterHost,
+    ParameterId, ParameterSpec, PointerButton, PointerDispatch, PointerKind, Runtime, RuntimeError,
+    Select, Slider,
     component::{
         ColorRole, Component, DrawError, Length, Painter, Point, Rect, Size, StrokeStyle,
         UpdateContext,
@@ -817,4 +817,38 @@ fn a_rounded_clip_is_only_paid_for_in_its_corners() {
     rounds.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let counts: Vec<u32> = rounds.into_iter().map(|(_, count)| count).collect();
     assert_eq!(counts, [1, 0]);
+}
+
+/// Shows nothing, and counts presses.
+struct Bare(Signal<i64>);
+
+impl Component for Bare {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn pointer_input(
+        &mut self,
+        _: &mut pert_ui::EventContext,
+        event: pert_ui::PointerEvent,
+    ) -> Result<InputOutcome, RuntimeError> {
+        if event.kind() == PRESS {
+            self.0.set(self.0.get()? + 1)?;
+        }
+        Ok(InputOutcome::Handled)
+    }
+}
+
+#[test]
+fn a_component_without_anything_to_see_gets_the_pointer() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    let presses = host.runtime().signal(0_i64);
+    host.mount_tree(Element::new("bare", Bare(presses.clone())))
+        .unwrap();
+    let mut app = show(host);
+    assert_eq!(stats(&app).pieces(), 0);
+    let hit = point(&mut app, "bare", Vec3::new(50.0, -50.0, 0.0), PRESS);
+    assert!(hit.unwrap().claimed_by_ui);
+    assert_eq!(presses.get().unwrap(), 1);
 }

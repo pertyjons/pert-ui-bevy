@@ -562,7 +562,7 @@ fn ring_wire_mesh() -> Mesh {
 }
 
 /// Bands of ice around the equator.
-fn ring_mesh() -> Mesh {
+pub(crate) fn ring_mesh() -> Mesh {
     const TURNS: u32 = 128;
     const BANDS: u32 = 24;
     let (mut positions, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new());

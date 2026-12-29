@@ -69,9 +69,11 @@ impl std::fmt::Debug for SolidPointer<'_, '_> {
 impl SolidPointer<'_, '_> {
     /// Sends `kind` to what `ray` hits first in the interface.
     ///
-    /// Returns `None` if it hits nothing there, and then the event is for the
-    /// rest of the scene. The interface does not know what else is in the way of
-    /// the ray. While the interface holds a button it gets every event.
+    /// Returns `None` if it goes beside the interface. The event is for the rest of
+    /// the scene then, and also when [`PointerDispatch::claimed_by_ui`] is `false`,
+    /// as in the gaps between panels whose parents have
+    /// [`pert_ui::Element::with_pass_through`]. The interface does not know what
+    /// else is in the way of the ray. While the interface holds a button it gets every event.
     ///
     /// Meshes can be hit from the first frame after they are shown.
     ///
@@ -101,6 +103,7 @@ impl SolidPointer<'_, '_> {
             Some(held) => Some(self.follow(held, ray)),
             None => self
                 .strike(ray)
+                .or_else(|| self.pass(ray))
                 .map(|(parent, hit)| (Some(parent), Some(hit))),
         };
         let Some((parent, local)) = hit else {
@@ -205,6 +208,22 @@ impl SolidPointer<'_, '_> {
         let (piece, hit) = self.caster.cast_ray(ray, &settings).first()?;
         let (parent, point) = (pieces.get(*piece).ok()?.parent, hit.point);
         Some((parent, self.local_point(parent, point)?))
+    }
+
+    /// The place on the canvas behind everything. A component without anything to
+    /// see can be there, such as the frame around a view into the scene.
+    fn pass(&self, ray: Ray3d) -> Option<(Entity, Vec3)> {
+        let canvas = self.canvas.single().ok()?;
+        let place = self.places.get(canvas).ok()?;
+        let facing = place.rotation() * Vec3::Z;
+        let origin = place.translation();
+        let hit = ray.plane_intersection_point(origin, InfinitePlane3d::new(facing))?;
+        let local = self.local_point(canvas, hit)?;
+        let size = self.ui.as_ref()?.host().latest_frame()?.scene().viewport();
+        let inside = (0.0..size.width()).contains(&local.x)
+            && (0.0..size.height()).contains(&-local.y)
+            && ray.direction.dot(facing) < 0.0;
+        inside.then_some((canvas, local))
     }
 
     /// Where `ray` meets the plane of a drag, in the space of a component.
