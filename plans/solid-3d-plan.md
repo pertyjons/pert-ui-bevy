@@ -54,6 +54,8 @@ order-independent transparency. What is left:
 - The interface comes after every other translucent thing in the scene, also those
   in front of it. Sorting inside the render phase, with one place for the whole
   interface, would fix that and the order from behind.
+- The opacity of a layer applies to each mesh in it, where `pert-ui` fades the layer
+  as one picture. Overlapping things in a faded layer show through each other.
 - A see-through panel shows the things behind it, but they are not blurred.
 
 ## 3. Clipping
@@ -95,6 +97,11 @@ The scene without the interface took 4 ms. Bevy's four default shadow maps made 
 
 ## 6. Also missing
 
+- Input in the order it arrived. Bevy has separate queues for the mouse, touches and
+  the keyboard, and each is emptied in turn, so typing and a click in the same update
+  can swap places. `WindowEvent` of `bevy_window` has them in one queue, which one
+  system should read.
+- `HostImeSession` of `pert-ui`, in place of the own `Composition`.
 - Accessibility.
 - Gestures with several fingers, and scrolling by dragging one. `pert-ui` has one
   pointer.

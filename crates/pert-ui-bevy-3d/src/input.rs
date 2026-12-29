@@ -103,6 +103,7 @@ pub(crate) fn ask_hud(state: Option<Res<PertUiInputState>>, mut hud: ResMut<Hud>
 pub(crate) struct Eyes<'w, 's> {
     windows: Query<'w, 's, (Entity, &'static Window)>,
     primary: Query<'w, 's, Entity, With<PrimaryWindow>>,
+    cursors: Query<'w, 's, &'static CursorIcon>,
     cameras: Query<
         'w,
         's,
@@ -430,13 +431,19 @@ pub(crate) fn sync_window(
         });
         // Beside the interface the cursor belongs to the application, which gets
         // it back as it was in the beginning.
-        if let Some((old, _)) = asked.cursor
+        // Others can have changed it since.
+        let shows = |(window, icon): (Entity, SystemCursorIcon)| {
+            let current = eyes.cursors.get(window);
+            current.is_ok_and(|current| *current == CursorIcon::System(icon))
+        };
+        if let Some((old, icon)) = asked.cursor
+            && shows((old, icon))
             && wanted.is_none_or(|(window, _)| window != old)
         {
             set_cursor(&mut commands, old, SystemCursorIcon::Default);
         }
         if let Some((window, icon)) = wanted
-            && asked.cursor != wanted
+            && !shows((window, icon))
         {
             set_cursor(&mut commands, window, icon);
         }

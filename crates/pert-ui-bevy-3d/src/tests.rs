@@ -800,7 +800,15 @@ fn the_same_text_in_two_colors_is_one_picture() {
     let app = show(host);
     let world = app.world();
     assert_eq!(world.resource::<Assets<SolidMaterial>>().len(), 2);
-    assert_eq!(world.resource::<Assets<Image>>().len(), 1);
+    let images = world.resource::<Assets<Image>>();
+    assert_eq!(images.len(), 1);
+    // Bevy uploads it again if it replaces the render device.
+    assert!(images.iter().all(|(_, image)| image.data.is_some()));
+    let kept = |image: &Image| {
+        let usage = image.asset_usage;
+        usage.contains(bevy_asset::RenderAssetUsages::MAIN_WORLD)
+    };
+    assert!(images.iter().all(|(_, image)| kept(image)));
 }
 
 /// Squares in the corners of a rounded clip and in its middle.
@@ -1542,4 +1550,122 @@ fn another_pointer_need_not_release_what_nothing_took() {
     let on_button = Vec3::new(20.0, -10.0, 12.0);
     let over = point(&mut app, "add", on_button, PointerKind::Move);
     assert!(over.unwrap().claimed_by_ui);
+}
+
+/// A level line, a card that is partly scrolled away, and a line over its border.
+struct Lines;
+
+impl Component for Lines {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        let color = p.color(ColorRole::Primary);
+        let points = [Point::new(120.0, 20.0)?, Point::new(180.0, 20.0)?];
+        let line = pert_ui::Path::polyline(points)?;
+        p.stroke_path(&line, StrokeStyle::new(Length::from_u16(4)), color)?;
+        let shape = pert_ui::Shape::rounded(Length::from_u16(30));
+        p.with_clip(Rect::new(5.0, 0.0, 195.0, 100.0)?, |p| {
+            p.fill_shape(Rect::new(0.0, 0.0, 100.0, 100.0)?, shape, color)
+        })
+    }
+}
+
+#[test]
+fn a_level_line_shows_and_a_clip_keeps_the_curve_it_goes_through() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    host.mount_tree(Element::new("lines", Lines)).unwrap();
+    let mut app = show(host);
+    let mut bounds = app.world_mut().query_filtered::<&Aabb, With<SolidPiece>>();
+    let bounds = bounds.iter(app.world());
+    let mut widths: Vec<f32> = bounds.map(|bounds| bounds.half_extents.x * 2.0).collect();
+    widths.sort_unstable_by(f32::total_cmp);
+    let [line, card] = widths[..] else {
+        panic!("a line and a card, not {widths:?}");
+    };
+    assert!((60.0..70.0).contains(&line), "{line}");
+    // Its whole form is there, and the shader takes away what is outside the clip.
+    assert!((card - 100.0).abs() < 0.1, "{card}");
+}
+
+#[test]
+fn a_picture_over_a_border_lies_on_it() {
+    let shape = pert_ui::Shape::default();
+    let framed = move |p: &mut Painter| -> Result<(), DrawError> {
+        let light = p.color(ColorRole::Primary);
+        let style = pert_ui::ShapeStyle::fill(light);
+        let style = style.with_border(Length::from_u16(4), p.color(ColorRole::Warning));
+        p.draw_shape(Rect::new(50.0, 10.0, 100.0, 80.0)?, shape, style)?;
+        p.fill_ellipse(Rect::new(40.0, 40.0, 20.0, 20.0)?, light)
+    };
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    host.mount_tree(Element::new("drawn", Drawn(framed)))
+        .unwrap();
+    let mut app = show(host);
+    let heights = heights(&mut app, "drawn");
+    let highest = heights.last().copied().unwrap();
+    // The panel is 5 high, and its border 0.8 more.
+    assert!(highest > 5.8, "{heights:?}");
+}
+
+/// Something that a test draws.
+struct Drawn<F>(F);
+
+impl<F: Fn(&mut Painter) -> Result<(), DrawError> + 'static> Component for Drawn<F> {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        (self.0)(p)
+    }
+}
+
+#[test]
+fn a_camera_that_goes_away_lets_go_of_everything() {
+    let (mut app, window, _, model) = typing();
+    click(&mut app, window, "field");
+    aim(&mut app, window, "add");
+    mouse(&mut app, window, ButtonState::Pressed);
+    app.update();
+    let state = |app: &App| {
+        let ui = app.world().non_send::<SolidUi>();
+        ui.host().runtime().interaction_state()
+    };
+    assert!(state(&app).pointer_buttons_claimed);
+    let mut cameras = app
+        .world_mut()
+        .query_filtered::<Entity, With<SolidCamera>>();
+    let camera = cameras.single(app.world()).unwrap();
+    app.world_mut().entity_mut(camera).remove::<SolidCamera>();
+    app.update();
+    assert!(!state(&app).pointer_buttons_claimed && !state(&app).text_input_active);
+    mouse(&mut app, window, ButtonState::Released);
+    app.update();
+    app.world_mut().entity_mut(camera).insert(SolidCamera);
+    app.update();
+    assert_eq!(model.clicks.get().unwrap(), 0);
+    click(&mut app, window, "add");
+    assert_eq!(model.clicks.get().unwrap(), 1);
+}
+
+#[test]
+fn a_cursor_that_another_system_changes_is_set_again() {
+    let (mut app, window, _, _model) = typing();
+    click(&mut app, window, "field");
+    let mine = app.world().get::<CursorIcon>(window).cloned().unwrap();
+    let other = CursorIcon::System(bevy_window::SystemCursorIcon::Wait);
+    assert_ne!(mine, other);
+    app.world_mut().entity_mut(window).insert(other.clone());
+    app.update();
+    assert_eq!(app.world().get::<CursorIcon>(window), Some(&mine));
+    // Beside the interface it is left as the other has it.
+    let mut place = app.world_mut().get_mut::<Window>(window).unwrap();
+    place.set_cursor_position(Some(Vec2::new(2.0, 2.0)));
+    app.world_mut().entity_mut(window).insert(other.clone());
+    app.update();
+    assert_eq!(app.world().get::<CursorIcon>(window), Some(&other));
 }

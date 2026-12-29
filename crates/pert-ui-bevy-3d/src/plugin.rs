@@ -109,7 +109,14 @@ impl Plugin for PertUiSolidPlugin {
                         .chain()
                         .in_set(SolidSystems::Sync),
                     (pointer::lift, input::sync_window).in_set(SolidSystems::Move),
+                    sync::expect_images.after(AssetEventSystems),
                 ),
+            )
+            // The ordinary interface also sets the cursor, and says what it is
+            // beside this one.
+            .configure_sets(
+                PostUpdate,
+                SolidSystems::Move.after(PertUiSystems::SyncWindowState),
             );
         // The app does not update again after an exit written in `Last`.
         app.add_message::<AppExit>()

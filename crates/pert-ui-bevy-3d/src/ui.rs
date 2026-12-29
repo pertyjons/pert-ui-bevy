@@ -36,6 +36,8 @@ pub struct SolidUi {
     pub(crate) composing: Composition,
     /// Whether the host was last told that a window has the keyboard.
     pub(crate) focused: bool,
+    /// Whether a window had a camera that works it.
+    pub(crate) watched: bool,
     /// Whether the host was last told that nobody sees it.
     unseen: bool,
     /// Tells it from the others that an application may replace it with.
@@ -54,6 +56,7 @@ impl SolidUi {
             entities: HashMap::default(),
             composing: Composition::Idle,
             focused: true,
+            watched: false,
             unseen: false,
             identity: Arc::new(()),
         }

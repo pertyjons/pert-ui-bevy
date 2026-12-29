@@ -47,6 +47,7 @@
 //! - Translucent parts are drawn in the right order among themselves, from the
 //!   front, but always after other translucent things in the scene. From behind,
 //!   the order is wrong.
+//! - A layer that is faded fades each thing in it, so what overlaps shows through.
 //! - Dark shadows are left to the lights of the scene. Light ones glow.
 //! - At most two rounded clips around a mesh. [`SolidStats::unsupported`] counts
 //!   the others, and what else could not be shown.

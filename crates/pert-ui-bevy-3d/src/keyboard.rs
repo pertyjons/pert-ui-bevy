@@ -119,14 +119,28 @@ pub(crate) fn focus(
 
 /// Sends keys to the interface from the windows of a [`crate::SolidCamera`].
 pub(crate) fn type_keys(
-    ui: Option<NonSendMut<SolidUi>>,
+    mut ui: Option<NonSendMut<SolidUi>>,
     eyes: Eyes,
     mut typed: Typed,
     mut held: ResMut<HeldKeys>,
     mut state: ResMut<SolidInputState>,
     mut diagnostics: ResMut<SolidDiagnostics>,
 ) {
-    let (Some(mut ui), Some(_)) = (ui, eyes.all().next()) else {
+    let watched = eyes.all().next().is_some();
+    let was_watched = ui
+        .as_mut()
+        .is_some_and(|ui| std::mem::replace(&mut ui.watched, watched));
+    if let Some(ui) = &mut ui
+        && was_watched
+        && !watched
+    {
+        // Nothing reports the end of what is held without a camera.
+        if let Err(error) = ui.host_mut().runtime_mut().cancel_input() {
+            diagnostics.record(&error);
+        }
+        ui.host_mut().release_focus();
+    }
+    let (Some(mut ui), true) = (ui, watched) else {
         // What was composed is given up in `sync_window`, which has the window.
         typed.clear();
         *held = HeldKeys::default();
@@ -146,7 +160,8 @@ pub(crate) fn type_keys(
     let runtime = ui.host().runtime();
     let next = SolidInputState {
         wants_keyboard: handled || runtime.focused().is_some(),
-        text_input_active: runtime.text_input_state().is_some(),
+        // Also while the caret is scrolled out of sight.
+        text_input_active: runtime.interaction_state().text_input_active,
         ..*state
     };
     state.set_if_neq(next);
@@ -177,7 +192,9 @@ fn forward(
         if covered(event.window) && event.state == ButtonState::Pressed {
             continue;
         }
-        *handled |= press(ui.host_mut().runtime_mut(), event, held.modifiers())?;
+        let composing = matches!(ui.composing, Composition::Active(..));
+        let runtime = ui.host_mut().runtime_mut();
+        *handled |= press(runtime, event, held.modifiers(), composing)?;
     }
     for event in typed.ime.read() {
         let (Ime::Preedit { window, .. }
@@ -217,11 +234,13 @@ const fn is_modifier(key: BevyKey) -> bool {
     )
 }
 
-/// Returns whether the interface used the key.
+/// Returns whether the interface used the key. While an input method is
+/// `composing`, the text comes from that.
 fn press(
     runtime: &mut Runtime,
     event: &KeyboardInput,
     modifiers: Modifiers,
+    composing: bool,
 ) -> Result<bool, SolidError> {
     // The runtime forgets what is held when it cancels input.
     runtime.native_modifiers(modifiers)?;
@@ -241,10 +260,16 @@ fn press(
         logical,
         has_text: !text.is_empty(),
         // Such as `@` with AltGr, which is no shortcut.
-        composing: matches!(event.logical_key, Key::Dead(_)) || (alternate && !text.is_empty()),
+        composing: composing
+            || matches!(event.logical_key, Key::Dead(_))
+            || (alternate && !text.is_empty()),
     };
     let dispatch = runtime.command_key_input(input)?;
-    if dispatch.deliver_text && event.state == ButtonState::Pressed && !text.is_empty() {
+    if dispatch.deliver_text
+        && !composing
+        && event.state == ButtonState::Pressed
+        && !text.is_empty()
+    {
         runtime.text_input(&text)?;
     }
     Ok(dispatch.handled)

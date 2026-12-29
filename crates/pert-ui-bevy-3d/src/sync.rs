@@ -17,7 +17,7 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
-    message::MessageReader,
+    message::{MessageReader, MessageWriter},
     name::Name,
     query::With,
     resource::Resource,
@@ -30,6 +30,7 @@ use bevy_mesh::{Mesh, Mesh3d};
 use bevy_pbr::MeshMaterial3d;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_transform::components::{GlobalTransform, Transform};
+use bevy_window::RequestRedraw;
 use pert_ui::SemanticRole;
 use pert_ui_bevy::{FrameRevision, PertUiExternalTextures, PertUiFrame};
 use pert_ui_scene::{
@@ -304,7 +305,7 @@ pub(crate) fn follow_images(
         let AssetEvent::Modified { id } = change else {
             continue;
         };
-        if !shown.externals.values().any(|image| *image == Some(*id)) {
+        if !shown.uses(*id) {
             continue;
         }
         for (key, material) in &shown.materials {
@@ -318,7 +319,25 @@ pub(crate) fn follow_images(
     }
 }
 
+/// Asks for the update in which [`follow_images`] hears of a new image. Bevy tells
+/// of it at the end of the one that made it.
+pub(crate) fn expect_images(
+    mut changes: MessageReader<AssetEvent<Image>>,
+    shown: Res<Shown>,
+    mut redraw: MessageWriter<RequestRedraw>,
+) {
+    let used = |change: &AssetEvent<Image>| matches!(change, AssetEvent::Modified { id } if shown.uses(*id));
+    if changes.read().filter(|change| used(change)).count() > 0 {
+        redraw.write(RequestRedraw);
+    }
+}
+
 impl Shown {
+    /// Whether `image` is behind an external texture in the scene.
+    fn uses(&self, image: AssetId<Image>) -> bool {
+        self.externals.values().any(|known| *known == Some(image))
+    }
+
     fn clear(&mut self, commands: &mut Commands) {
         let widgets = self.widgets.values().map(|widget| widget.entity);
         for entity in widgets.chain(self.pieces.values().map(|piece| piece.entity)) {
@@ -619,9 +638,12 @@ impl<'a> Builder<'a, '_> {
             whole,
             seen: self.clipped(whole, clip)?,
         };
-        // A glow reaches further than what casts it.
-        let glow = matches!(command, DrawCommand::DrawShadow { .. });
-        if !glow && (site.seen[2] <= 0.0 || site.seen[3] <= 0.0) {
+        // A glow reaches further than what casts it, and a line than its path.
+        let wider = matches!(
+            command,
+            DrawCommand::DrawShadow { .. } | DrawCommand::DrawVector { .. }
+        );
+        if !wider && (site.seen[2] <= 0.0 || site.seen[3] <= 0.0) {
             return Ok(());
         }
         let shown = match *command {
@@ -862,11 +884,20 @@ impl<'a> Builder<'a, '_> {
         let below = self.below(site, &covers);
         let thickness = site.thickness();
         if let Some(ink) = &fill {
-            let at = middle(site.seen);
-            let mut corners = corners.beside(site.cut());
-            let clips = self.clips(site, at, Outline::Plate(&mut corners));
+            // A clip through a corner leaves a part of its shape to the shader.
+            let through = corners.are_split(site.whole, site.seen);
+            let area = if through { site.whole } else { site.seen };
+            let at = middle(area);
+            let mut corners = corners;
+            let outline = if through {
+                Outline::Whole
+            } else {
+                corners = corners.beside(site.cut());
+                Outline::Plate(&mut corners)
+            };
+            let clips = self.clips(site, at, outline);
             let inset = edge.as_ref().map_or(0.0, |(width, _)| width * 0.5);
-            let form = Form::plate(size(site.seen), corners, inset, thickness);
+            let form = Form::plate(size(area), corners, inset, thickness);
             let order = self.order(below, 0);
             self.want_solid(site, (at, below.height), form, ink, clips, order)?;
         }
@@ -888,6 +919,14 @@ impl<'a> Builder<'a, '_> {
         let last = self.order(below, u16::from(edge.is_some())).level;
         self.stack
             .place(&covers, Top::after(last, below.height + thickness));
+        if let Some((width, _)) = &edge {
+            // It rises above the rest, but only where it is.
+            let sides = edges(site.whole, *width);
+            let sides = sides.map(|side| overlap(side, site.seen));
+            let sides: Vec<Area> = sides.into_iter().flatten().collect();
+            let top = below.height + thickness + height::BORDER;
+            self.stack.place(&sides, Top::after(last, top));
+        }
         Ok(true)
     }
 
@@ -1153,6 +1192,13 @@ fn glows(color: Color) -> bool {
     const DARK: f32 = 0.03;
     let [red, green, blue, alpha] = color.channels();
     alpha > 0.0 && red.max(green).max(blue) > DARK
+}
+
+fn overlap([x, y, width, height]: Area, other: Area) -> Option<Area> {
+    let (left, top) = (x.max(other[0]), y.max(other[1]));
+    let right = (x + width).min(other[0] + other[2]);
+    let bottom = (y + height).min(other[1] + other[3]);
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
 }
 
 /// The box of a layer's clip.

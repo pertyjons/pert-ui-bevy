@@ -129,7 +129,7 @@ impl Shade {
             TextureDimension::D2,
             pixels.collect(),
             TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
+            RenderAssetUsages::default(),
         );
         image.sampler = ImageSampler::linear();
         Ok(image)
@@ -226,7 +226,7 @@ pub(crate) fn coverage_image(mask: &MaskImage) -> Image {
         size(mask.width(), mask.height()),
         TextureDimension::D2,
         TextureFormat::R8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
+        RenderAssetUsages::default(),
     );
     image.data = Some(levels.concat());
     image.texture_descriptor.mip_level_count = count;
@@ -240,7 +240,7 @@ pub(crate) fn color_image(source: &RasterImage, sampling: ImageSampling) -> Imag
         TextureDimension::D2,
         source.pixels().to_vec(),
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
+        RenderAssetUsages::default(),
     );
     image.sampler = match sampling {
         ImageSampling::Nearest => ImageSampler::nearest(),
