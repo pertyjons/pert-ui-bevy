@@ -2,13 +2,13 @@
 
 use crate::{
     SolidDiagnostics, SolidError, SolidUi,
-    input::{Eyes, SolidInputState},
+    input::{Eyes, Hud, SolidInputState},
 };
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     entity::Entity,
     message::MessageReader,
-    system::{Local, NonSendMut, ResMut, SystemParam},
+    system::{Local, NonSendMut, Res, ResMut, SystemParam},
 };
 use bevy_input::{
     ButtonState,
@@ -28,6 +28,8 @@ pub(crate) struct Typed<'w, 's> {
     keys: MessageReader<'w, 's, KeyboardInput>,
     ime: MessageReader<'w, 's, Ime>,
     focus: MessageReader<'w, 's, WindowFocused>,
+    /// The ordinary interface over the window, which comes first.
+    hud: Res<'w, Hud>,
 }
 
 impl Typed<'_, '_> {
@@ -78,6 +80,7 @@ fn forward(
     held: &mut Vec<BevyKey>,
     handled: &mut bool,
 ) -> Result<(), SolidError> {
+    let covered = typed.hud.wants_keyboard;
     let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
     if !typed.keys.is_empty() || !typed.ime.is_empty() {
         // Keeps the clock right for keys that are held or pressed twice.
@@ -90,6 +93,10 @@ fn forward(
                 held.push(event.key_code);
             }
         }
+        // It still gets releases, or a key could stay down.
+        if covered && event.state == ButtonState::Pressed {
+            continue;
+        }
         *handled |= press(ui.host_mut().runtime_mut(), event, modifiers(held))?;
     }
     for event in typed.ime.read() {
@@ -97,7 +104,7 @@ fn forward(
         | Ime::Commit { window, .. }
         | Ime::Enabled { window }
         | Ime::Disabled { window }) = event;
-        if ours(*window) {
+        if ours(*window) && !covered {
             compose(ui, event)?;
         }
     }

@@ -92,7 +92,8 @@ The scene without the interface took 4 ms. Bevy's four default shadow maps made 
 - Touch, and accessibility.
 - The names of what is under a pointer that is not the mouse, for controllers.
 - Several interfaces at the same time. There is one `SolidUi`.
-- A look at `wasm32`, macOS and Windows. None has been tried.
+- A look at `wasm32`, macOS and Windows. The library compiles for `wasm32`, but none
+  has been run.
 
 ## 7. Wishes for `pert-ui`
 

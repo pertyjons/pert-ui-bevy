@@ -20,7 +20,7 @@ use bevy_input::{
 };
 use bevy_transform::TransformSystems;
 use bevy_window::{Ime, RequestRedraw, WindowFocused};
-use pert_ui_bevy::PertUiExternalTextures;
+use pert_ui_bevy::{PertUiExternalTextures, PertUiSystems};
 #[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
 use {
     bevy_ecs::system::{Local, NonSend, Res},
@@ -58,6 +58,7 @@ impl Plugin for PertUiSolidPlugin {
             .init_resource::<SolidStats>()
             .init_resource::<SolidDiagnostics>()
             .init_resource::<SolidInputState>()
+            .init_resource::<input::Hud>()
             .init_resource::<PertUiExternalTextures>()
             .init_resource::<sync::Shown>()
             // Headless apps lack the plugins that register these.
@@ -68,10 +69,15 @@ impl Plugin for PertUiSolidPlugin {
             .add_message::<KeyboardInput>()
             .add_message::<Ime>()
             .add_message::<WindowFocused>()
-            .configure_sets(PreUpdate, SolidSystems::Input.after(InputSystems))
+            .configure_sets(
+                PreUpdate,
+                SolidSystems::Input
+                    .after(InputSystems)
+                    .after(PertUiSystems::Input),
+            )
             .add_systems(
                 PreUpdate,
-                (input::point, keyboard::type_keys)
+                (input::ask_hud, input::point, keyboard::type_keys)
                     .chain()
                     .in_set(SolidSystems::Input),
             )

@@ -21,7 +21,7 @@ use bevy_shape::Ray3d;
 use bevy_transform::components::GlobalTransform;
 use bevy_window::{CursorIcon, PrimaryWindow, RequestRedraw, SystemCursorIcon, Window};
 use pert_ui::{PointerButton, PointerKind, host::HostIntegration};
-use pert_ui_bevy::map_cursor_icon;
+use pert_ui_bevy::{PertUiInputState, map_cursor_icon};
 use pert_ui_scene::Point;
 
 /// Logical pixels for each line of a wheel.
@@ -33,6 +33,9 @@ const LINE: f32 = 32.0;
 /// reach the [`SolidUi`], and it decides the mouse cursor. Without such a camera
 /// the application passes on a pointer of its own with [`SolidPointer`], for
 /// example from a controller. Only the first one that sees the mouse is used.
+///
+/// The ordinary interface of `PertUiPlugin` lies over the window, so what it wants
+/// does not reach this one.
 ///
 /// Read [`SolidInputState`] before the rest of the application uses the input.
 #[derive(Clone, Copy, Component, Debug, Default, Eq, PartialEq)]
@@ -67,6 +70,22 @@ impl SolidInputState {
     #[must_use]
     pub const fn text_input_active(self) -> bool {
         self.text_input_active
+    }
+}
+
+/// What the ordinary interface of `PertUiPlugin` wants, if there is one.
+#[derive(Clone, Copy, Debug, Default, Resource)]
+pub(crate) struct Hud {
+    pub(crate) wants_pointer: bool,
+    pub(crate) wants_keyboard: bool,
+}
+
+pub(crate) fn ask_hud(state: Option<Res<PertUiInputState>>, mut hud: ResMut<Hud>) {
+    if let Some(state) = state {
+        *hud = Hud {
+            wants_pointer: state.wants_pointer(),
+            wants_keyboard: state.wants_keyboard(),
+        };
     }
 }
 
@@ -122,6 +141,8 @@ pub(crate) struct Mouse<'w, 's> {
     wheel: MessageReader<'w, 's, MouseWheel>,
     canvas: Option<Single<'w, 's, Ref<'static, GlobalTransform>, With<SolidCanvas>>>,
     stats: Res<'w, SolidStats>,
+    /// The ordinary interface over the window, which comes first.
+    hud: Res<'w, Hud>,
 }
 
 /// What the mouse did in earlier updates.
@@ -170,7 +191,8 @@ fn follow(
     pointer: &mut SolidPointer,
     memory: &mut MouseMemory,
 ) -> Result<(), SolidError> {
-    let seen = eyes.ray();
+    let covered = mouse.hud.wants_pointer;
+    let seen = eyes.ray().filter(|_| !covered || pointer.is_held());
     let ray = seen.map(|(_, ray)| ray);
     let updates = mouse.stats.updates();
     if memory.updates != updates {
@@ -188,9 +210,14 @@ fn follow(
     let was_here = std::mem::replace(&mut memory.ray, ray.or(last)).is_some();
     let Some(ray) = memory.ray else {
         mouse.wheel.clear();
-        for event in mouse.buttons.read() {
+        let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
+        for event in mouse.buttons.read().filter(|event| ours(event.window)) {
             let button = pointer_button(event.button);
             memory.outside.retain(|held| *held != button);
+            if event.state == ButtonState::Pressed {
+                memory.outside.push(button);
+                pointer.release_focus();
+            }
         }
         memory.inside = false;
         // Once, since the application can have a pointer of its own.

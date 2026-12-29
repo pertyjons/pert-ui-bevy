@@ -1,6 +1,7 @@
 use crate::{
     PertUiSolidPlugin, SolidCamera, SolidCanvas, SolidDiagnostics, SolidInputState, SolidLayout,
-    SolidPointer, SolidStats, SolidUi, SolidWidget, material::SolidMaterial, sync::SolidPiece,
+    SolidPointer, SolidStats, SolidUi, SolidWidget, input::Hud, material::SolidMaterial,
+    sync::SolidPiece,
 };
 use bevy_app::App;
 use bevy_asset::{AssetApp, AssetEvent, AssetPlugin, Assets, Handle};
@@ -967,5 +968,31 @@ fn another_pointer_works_while_the_mouse_is_away() {
     for kind in [PointerKind::Move, PRESS, RELEASE] {
         point(&mut app, "add", on_button, kind);
     }
+    assert_eq!(model.clicks.get().unwrap(), 1);
+}
+
+#[test]
+fn an_ordinary_interface_over_the_window_comes_first() {
+    let (mut app, window, text, model) = typing();
+    click(&mut app, window, "field");
+    let over = Hud {
+        wants_pointer: true,
+        wants_keyboard: true,
+    };
+    app.insert_resource(over);
+    let letter = Key::Character("a".into());
+    key(
+        &mut app,
+        window,
+        BevyKey::KeyA,
+        letter,
+        ButtonState::Pressed,
+    );
+    click(&mut app, window, "add");
+    assert_eq!(text.get().unwrap(), "");
+    assert_eq!(model.clicks.get().unwrap(), 0);
+    assert!(!input_state(&app).wants_pointer() && !input_state(&app).wants_keyboard());
+    app.insert_resource(Hud::default());
+    click(&mut app, window, "add");
     assert_eq!(model.clicks.get().unwrap(), 1);
 }
