@@ -6,22 +6,49 @@ pub(crate) type Area = [f32; 4];
 /// Neighbors that share an edge do not cover each other.
 const TOUCH: f32 = 0.5;
 
-/// Everything placed so far, with the height of its upper side.
+/// The upper side of something.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Top {
+    pub(crate) height: f32,
+    /// The place in the drawing order of what lies on it.
+    pub(crate) level: u16,
+}
+
+/// Everything placed so far.
 #[derive(Debug, Default)]
-pub(crate) struct Stack(Vec<(Area, f32)>);
+pub(crate) struct Stack(Vec<(Area, Top)>);
 
 impl Stack {
-    /// The highest side that any of `areas` would rest on, and at least `floor`.
-    pub(crate) fn below(&self, areas: &[Area], floor: f32) -> f32 {
+    /// What any of `areas` would rest on. It is at least at `floor`.
+    pub(crate) fn below(&self, areas: &[Area], floor: f32) -> Top {
         let covered = self
             .0
             .iter()
             .filter(|(placed, _)| areas.iter().any(|area| meet(area, placed)));
-        covered.map(|(_, top)| *top).fold(floor, f32::max)
+        let ground = Top {
+            height: floor,
+            level: 0,
+        };
+        covered.fold(ground, |below, (_, top)| Top {
+            height: below.height.max(top.height),
+            level: below.level.max(top.level),
+        })
     }
 
-    pub(crate) fn place(&mut self, areas: &[Area], top: f32) {
+    /// Adds the upper side of something that was drawn.
+    pub(crate) fn place(&mut self, areas: &[Area], top: Top) {
         self.0.extend(areas.iter().map(|area| (*area, top)));
+    }
+}
+
+impl Top {
+    /// The upper side of what is drawn in the place `order` and ends at `height`.
+    /// What lies on it is drawn later.
+    pub(crate) const fn after(order: u16, height: f32) -> Self {
+        Self {
+            height,
+            level: order.saturating_add(1),
+        }
     }
 }
 

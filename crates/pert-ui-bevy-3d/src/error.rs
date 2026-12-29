@@ -15,6 +15,9 @@ pub enum SolidError {
     /// A vector path could not be covered.
     #[error(transparent)]
     Scene(#[from] pert_ui_scene::SceneError),
+    /// A gradient could not be mixed.
+    #[error(transparent)]
+    Gradient(#[from] pert_ui_scene::GradientError),
     /// A ray gave a place that is not finite.
     #[error(transparent)]
     Geometry(#[from] pert_ui_scene::GeometryError),

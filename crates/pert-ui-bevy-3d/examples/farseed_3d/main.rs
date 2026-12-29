@@ -17,7 +17,7 @@
 mod farseed;
 
 use bevy::{
-    core_pipeline::{oit::OrderIndependentTransparencySettings, tonemapping::Tonemapping},
+    core_pipeline::tonemapping::Tonemapping,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
@@ -137,9 +137,6 @@ fn spawn(mut commands: Commands) {
         },
         // Keeps the colors of the theme.
         Tonemapping::None,
-        // Glass on glass comes in the right order, but it excludes MSAA.
-        OrderIndependentTransparencySettings::default(),
-        Msaa::Off,
     ));
 }
 

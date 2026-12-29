@@ -1,6 +1,6 @@
 //! The plugin and the order of its systems.
 
-use crate::{SolidDiagnostics, SolidLayout, SolidStats, pointer, sync};
+use crate::{SolidDiagnostics, SolidLayout, SolidStats, material, pointer, sync};
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_asset::AssetEventSystems;
 use bevy_camera::visibility::VisibilitySystems;
@@ -29,7 +29,8 @@ pub struct PertUiSolidPlugin;
 
 impl Plugin for PertUiSolidPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SolidLayout>()
+        app.add_plugins(material::plugin)
+            .init_resource::<SolidLayout>()
             .init_resource::<SolidStats>()
             .init_resource::<SolidDiagnostics>()
             .init_resource::<sync::Shown>()

@@ -18,9 +18,9 @@ thiserror = "2.0.24"
 bevy_app = { version = "0.20.1", default-features = false }
 bevy_asset = { version = "0.20.1", default-features = false }
 bevy_camera = { version = "0.20.1", default-features = false }
-bevy_color = { version = "0.20.1", default-features = false }
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 bevy_image = { version = "0.20.1", default-features = false }
+bevy_light = { version = "0.20.1", default-features = false }
 bevy_log = { version = "0.20.1", default-features = false }
 bevy_material = { version = "0.20.1", default-features = false }
 bevy_math = { version = "0.20.1", default-features = false }
@@ -28,7 +28,9 @@ bevy_mesh = { version = "0.20.1", default-features = false }
 bevy_pbr = { version = "0.20.1", default-features = false }
 bevy_picking = { version = "0.20.1", default-features = false, features = ["mesh_picking"] }
 bevy_platform = { version = "0.20.1", default-features = false, features = ["std"] }
+bevy_reflect = { version = "0.20.1", default-features = false }
 bevy_render = { version = "0.20.1", default-features = false }
+bevy_shader = { version = "0.20.1", default-features = false }
 bevy_shape = { version = "0.20.1", default-features = false }
 bevy_time = { version = "0.20.1", default-features = false }
 bevy_transform = { version = "0.20.1", default-features = false }

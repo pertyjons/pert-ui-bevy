@@ -145,6 +145,12 @@ impl PertUiExternalTextures {
             .map(|entry| (entry.image.id(), entry.update))
     }
 
+    /// The registered image, if present.
+    #[must_use]
+    pub fn image(&self, id: ExternalTextureId) -> Option<&Handle<Image>> {
+        self.entries.get(&id).map(|entry| &entry.image)
+    }
+
     #[cfg(all(
         feature = "gpu",
         any(

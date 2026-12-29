@@ -2,14 +2,16 @@
 
 use crate::{
     SolidCanvas, SolidDiagnostics, SolidError, SolidLayout, SolidStats, SolidUi, SolidWidget,
-    form::{self, Corners, CutSides, Form, MeshKey},
-    ink::{Ink, MaterialKey, PictureKey, Stores, color_image, coverage_image},
-    stack::{Area, Stack, edges},
+    form::{self, Corners, CutSides, Form, reaches_corner},
+    ink::{Ink, Stores, color_image, coverage_image},
+    material::{Clips, MaterialKey, Order, PictureKey, Round, SolidMaterial},
+    stack::{Area, Stack, Top, edges},
     tree::{ComponentId, Node, Tree, extent},
 };
 use bevy_asset::Handle;
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
+    change_detection::DetectChanges,
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
@@ -19,15 +21,16 @@ use bevy_ecs::{
     system::{Commands, NonSendMut, Query, Res, ResMut, Single, SystemParam},
 };
 use bevy_image::Image;
+use bevy_light::NotShadowCaster;
 use bevy_math::{Vec2, Vec3};
 use bevy_mesh::{Mesh, Mesh3d};
-use bevy_pbr::{MeshMaterial3d, StandardMaterial};
+use bevy_pbr::MeshMaterial3d;
 use bevy_platform::collections::{HashMap, HashSet};
-use bevy_transform::components::Transform;
+use bevy_transform::components::{GlobalTransform, Transform};
 use pert_ui::SemanticRole;
-use pert_ui_bevy::FrameRevision;
+use pert_ui_bevy::{FrameRevision, PertUiExternalTextures, PertUiFrame};
 use pert_ui_scene::{
-    Border, Color, DisplayList, DrawCommand, MaskBlend, MaskImage, Paint, QuarterTurn,
+    Border, Color, DisplayList, DrawCommand, LayerClip, MaskBlend, MaskImage, Paint, QuarterTurn,
     RecordedPaint, Rect, ShapeGeometry, VectorGeometry, VectorId, VectorRasterizer,
 };
 
@@ -65,7 +68,7 @@ type PieceId = (Option<ComponentId>, u32);
 
 struct Piece {
     entity: Entity,
-    mesh: MeshKey,
+    mesh: Form,
     material: MaterialKey,
     at: Vec3,
 }
@@ -82,6 +85,8 @@ struct View {
     canvas: Entity,
     revision: FrameRevision,
     spread: f32,
+    /// More than any two parts are apart in the world.
+    reach: f32,
 }
 
 /// The entities in the scene and the assets they use.
@@ -90,8 +95,8 @@ pub(crate) struct Shown {
     view: Option<View>,
     widgets: HashMap<ComponentId, Widget>,
     pieces: HashMap<PieceId, Piece>,
-    meshes: HashMap<MeshKey, Handle<Mesh>>,
-    materials: HashMap<MaterialKey, Handle<StandardMaterial>>,
+    meshes: HashMap<Form, Handle<Mesh>>,
+    materials: HashMap<MaterialKey, Handle<SolidMaterial>>,
     vectors: HashMap<VectorKey, Vec<Covered>>,
 }
 
@@ -107,10 +112,17 @@ struct Covered {
 /// Something to show.
 struct Wanted {
     owner: Option<ComponentId>,
-    mesh: MeshKey,
+    mesh: Form,
     material: MaterialKey,
     /// From the upper left corner of the owner, with y up.
     at: Vec3,
+}
+
+/// What the application decides about the look.
+#[derive(SystemParam)]
+pub(crate) struct Sources<'w> {
+    layout: Res<'w, SolidLayout>,
+    textures: Option<Res<'w, PertUiExternalTextures>>,
 }
 
 /// What came of an update.
@@ -129,13 +141,14 @@ pub(crate) struct Entities<'w, 's> {
 
 pub(crate) fn sync(
     ui: Option<NonSendMut<SolidUi>>,
-    canvas: Option<Single<Entity, With<SolidCanvas>>>,
-    layout: Res<SolidLayout>,
+    canvas: Option<Single<(Entity, &GlobalTransform), With<SolidCanvas>>>,
+    sources: Sources,
     mut shown: ResMut<Shown>,
     mut stores: Stores,
     mut report: Report,
     mut entities: Entities,
 ) {
+    let Sources { layout, textures } = sources;
     let (Some(mut ui), Some(canvas)) = (ui, canvas) else {
         return;
     };
@@ -145,12 +158,18 @@ pub(crate) fn sync(
     let Some(frame) = ui.host().latest_frame().cloned() else {
         return;
     };
+    let (canvas, place) = *canvas;
+    let [_, _, width, height] = window_area(&frame);
+    let across = Vec2::new(width, height).length() * place.scale().abs().max_element();
     let view = View {
-        canvas: *canvas,
+        canvas,
         revision: frame.revision(),
         spread: layout.spread(),
+        // In steps, so that a canvas can grow without new materials each time.
+        reach: across.max(f32::MIN_POSITIVE).log2().ceil().exp2(),
     };
-    if shown.view == Some(view) {
+    let same_textures = !textures.as_ref().is_some_and(DetectChanges::is_changed);
+    if shown.view == Some(view) && same_textures {
         return;
     }
     if shown.view.is_some_and(|old| old.canvas != view.canvas) {
@@ -163,9 +182,11 @@ pub(crate) fn sync(
     let mut builder = Builder {
         scene: frame.scene(),
         tree: &tree,
-        spread: view.spread,
+        view,
+        textures: textures.as_deref(),
         stores: &mut stores,
         stack: Stack::default(),
+        layers: Vec::new(),
         wanted: Vec::new(),
         unsupported: 0,
         shown: &mut shown,
@@ -295,7 +316,13 @@ impl Shown {
             let place = Transform::from_translation(want.at);
             if let Some(piece) = self.pieces.get_mut(&id) {
                 if (piece.mesh, piece.material) != (want.mesh, want.material) {
-                    commands.entity(piece.entity).insert(look);
+                    let mut entity = commands.entity(piece.entity);
+                    entity.insert(look);
+                    if want.material.casts_shadow() {
+                        entity.remove::<NotShadowCaster>();
+                    } else {
+                        entity.insert(NotShadowCaster);
+                    }
                     (piece.mesh, piece.material) = (want.mesh, want.material);
                     stats.reshaped += 1;
                 }
@@ -308,7 +335,10 @@ impl Shown {
             }
             let owner = want.owner.and_then(|owner| self.widgets.get(&owner));
             let parent = owner.map_or(canvas, |widget| widget.entity);
-            let entity = commands.spawn((look, place, SolidPiece { parent }, ChildOf(parent)));
+            let mut entity = commands.spawn((look, place, SolidPiece { parent }, ChildOf(parent)));
+            if !want.material.casts_shadow() {
+                entity.insert(NotShadowCaster);
+            }
             let piece = Piece {
                 entity: entity.id(),
                 mesh: want.mesh,
@@ -329,11 +359,17 @@ impl Shown {
         stats.pieces = self.pieces.len();
 
         // Dropping the last handle frees the asset.
-        let meshes: HashSet<MeshKey> = wanted.iter().map(|want| want.mesh).collect();
+        let meshes: HashSet<Form> = wanted.iter().map(|want| want.mesh).collect();
         self.meshes.retain(|key, _| meshes.contains(key));
         let materials: HashSet<MaterialKey> = wanted.iter().map(|want| want.material).collect();
         self.materials.retain(|key, _| materials.contains(key));
     }
+}
+
+/// The whole interface, in logical pixels.
+fn window_area(frame: &PertUiFrame) -> Area {
+    let viewport = frame.scene().viewport();
+    [0.0, 0.0, viewport.width(), viewport.height()]
 }
 
 /// What the coverage of a vector depends on, as bits, except whether its path is
@@ -350,12 +386,21 @@ struct VectorKey {
 struct Builder<'a, 'w> {
     scene: &'a DisplayList,
     tree: &'a Tree,
-    spread: f32,
+    view: View,
+    textures: Option<&'a PertUiExternalTextures>,
     shown: &'a mut Shown,
     stores: &'a mut Stores<'w>,
     stack: Stack,
+    /// The open layers.
+    layers: Vec<Layer>,
     wanted: Vec<Wanted>,
     unsupported: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Layer {
+    opacity: f32,
+    clip: Option<LayerClip>,
 }
 
 /// Where a command draws.
@@ -365,20 +410,19 @@ struct Site<'a> {
     opacity: f32,
     /// Before it is clipped.
     whole: Area,
-    /// What the clip leaves.
+    /// What the straight clips leave.
     seen: Area,
 }
 
+fn middle([x, y, width, height]: Area) -> Vec2 {
+    Vec2::new(x + width / 2.0, y + height / 2.0)
+}
+
+const fn size(area: Area) -> Vec2 {
+    Vec2::new(area[2], area[3])
+}
+
 impl Site<'_> {
-    fn middle(&self) -> Vec2 {
-        let [x, y, width, height] = self.seen;
-        Vec2::new(x + width / 2.0, y + height / 2.0)
-    }
-
-    const fn size(&self) -> Vec2 {
-        Vec2::new(self.seen[2], self.seen[3])
-    }
-
     fn cut(&self) -> CutSides {
         let (whole, seen) = (self.whole, self.seen);
         let far = |area: Area, i: usize| area[i] + area[i + 2];
@@ -410,18 +454,14 @@ impl Builder<'_, '_> {
     /// Shows what it can, and returns the first error.
     fn build(&mut self) -> Result<(), SolidError> {
         let mut result = Ok(());
-        let mut opacity = vec![1.0];
         for command in self.scene.commands() {
-            let current = opacity.last().copied().unwrap_or(1.0);
             match command {
-                DrawCommand::PushLayer {
-                    clip, opacity: own, ..
-                } => {
-                    self.unsupported += usize::from(clip.is_some());
-                    opacity.push(current * own.get());
-                }
+                DrawCommand::PushLayer { clip, opacity, .. } => self.layers.push(Layer {
+                    opacity: self.opacity() * opacity.get(),
+                    clip: *clip,
+                }),
                 DrawCommand::PopLayer => {
-                    opacity.pop();
+                    self.layers.pop();
                 }
                 // The lights of the scene cast them.
                 DrawCommand::DrawShadow { .. }
@@ -430,7 +470,7 @@ impl Builder<'_, '_> {
                     ..
                 } => {}
                 command => {
-                    if let Err(error) = self.show(command, current)
+                    if let Err(error) = self.show(command)
                         && result.is_ok()
                     {
                         result = Err(error);
@@ -441,17 +481,24 @@ impl Builder<'_, '_> {
         result
     }
 
-    fn show(&mut self, command: &DrawCommand, opacity: f32) -> Result<(), SolidError> {
+    fn opacity(&self) -> f32 {
+        self.layers.last().map_or(1.0, |layer| layer.opacity)
+    }
+
+    fn show(&mut self, command: &DrawCommand) -> Result<(), SolidError> {
         let Some((whole, clip)) = extent(self.scene, command) else {
             self.unsupported += 1;
             return Ok(());
         };
         let site = Site {
             owner: self.tree.owner(self.scene, command),
-            opacity,
+            opacity: self.opacity(),
             whole,
-            seen: clipped(whole, clip)?,
+            seen: self.clipped(whole, clip)?,
         };
+        if site.seen[2] <= 0.0 || site.seen[3] <= 0.0 {
+            return Ok(());
+        }
         let shown = match *command {
             DrawCommand::FillRect { color, .. } => {
                 self.show_box(site, Corners::SQUARE, Some(Paint::Solid(color)), None)
@@ -463,11 +510,15 @@ impl Builder<'_, '_> {
                 ..
             } => self.show_shape(site, geometry, fill, border),
             DrawCommand::DrawMask {
-                mask, paint, turn, ..
-            } => {
-                let mask = self.scene.mask(mask);
-                mask.and_then(|mask| self.show_mask(site, mask, paint, turn))
-            }
+                mask,
+                paint,
+                turn,
+                blend,
+                ..
+            } => match self.scene.mask(mask) {
+                Some(mask) => self.show_mask(site, mask, paint, blend, turn),
+                None => Ok(false),
+            },
             DrawCommand::DrawVector {
                 vector,
                 origin,
@@ -481,124 +532,215 @@ impl Builder<'_, '_> {
                     scale,
                     clip,
                 };
-                return self.show_vector(site, place, paint);
+                self.show_vector(site, place, paint)
             }
             DrawCommand::DrawImage {
-                image, tint, turn, ..
-            } => self.scene.image(image).and_then(|source| {
-                let key = PictureKey::Color(source.content_key());
-                let make = || color_image(source);
-                self.show_picture(site, key, tint.channels(), turn, make)
-            }),
-            _ => None,
+                image,
+                tint,
+                sampling,
+                turn,
+                ..
+            } => match self.scene.image(image) {
+                Some(source) => {
+                    let key = PictureKey::Color(source.content_key(), sampling);
+                    let look = Look {
+                        ink: Ink::Plain(tint.channels()),
+                        contrast: 0.0,
+                        turn,
+                    };
+                    self.show_picture(site, key, &look, |stores| {
+                        stores.images.add(color_image(source, sampling))
+                    })
+                }
+                None => Ok(false),
+            },
+            DrawCommand::DrawExternalTexture {
+                texture,
+                alpha,
+                tint,
+                turn,
+                ..
+            } => match self.textures.and_then(|textures| textures.image(texture)) {
+                Some(image) => {
+                    let look = Look {
+                        ink: Ink::Plain(tint.channels()),
+                        contrast: 0.0,
+                        turn,
+                    };
+                    let key = PictureKey::External(image.id(), alpha);
+                    self.show_picture(site, key, &look, |_| image.clone())
+                }
+                None => Ok(false),
+            },
+            _ => Ok(false),
         };
-        if shown.is_none() {
-            self.unsupported += 1;
-        }
+        self.unsupported += usize::from(!shown?);
         Ok(())
     }
 
-    /// The height that something at `site` which covers `areas` lies at.
-    fn below(&self, site: Site, areas: &[Area]) -> f32 {
-        let surfaces = site.owner.map_or(0, |owner| owner.surfaces);
-        let floor = f32::from(surfaces) * height::SURFACE;
-        self.stack.below(areas, floor) + self.spread
+    /// What `clip` and the open layers leave of `area`, except for their corners.
+    fn clipped(&self, area: Area, clip: Option<Rect>) -> Result<Area, SolidError> {
+        let [x, y, width, height] = area;
+        let mut left = Rect::new(x, y, width, height)?;
+        if let Some(clip) = clip {
+            left = left.intersection(clip);
+        }
+        for clip in self.layers.iter().filter_map(|layer| layer.clip) {
+            let [x, y, width, height] = inside(clip);
+            left = left.intersection(Rect::new(x, y, width, height)?);
+        }
+        Ok(left.values())
     }
 
-    /// These return `None` for what this crate does not know how to show.
+    /// What hides parts of a mesh around `at`, which shows `site`. A corner of
+    /// `own` takes the shape of a clip that it lies in the corner of, since a cut
+    /// form has walls.
+    fn clips(&mut self, site: Site, at: Vec2, own: Option<&mut Corners>) -> Clips {
+        let mut clips = Clips::default();
+        let edges =
+            |[x, y, width, height]: Area| [x - at.x, y - at.y, x + width - at.x, y + height - at.y];
+        if own.is_none() && site.cut().any() {
+            clips.set_straight(edges(site.seen));
+        }
+        let mut own = own;
+        for clip in self.layers.iter().filter_map(|layer| layer.clip) {
+            let around = inside(clip);
+            let shape = Corners::new(clip.shape(), CutSides::default());
+            let sizes = shape.signed(around, clip.inset().get());
+            let taken = own
+                .as_deref_mut()
+                .is_some_and(|own| own.adopt(site.seen, around, sizes));
+            let round = Round::new(edges(around), sizes);
+            if !taken && reaches_corner(site.seen, around, sizes) && !clips.add_round(round) {
+                self.unsupported += 1;
+            }
+        }
+        clips
+    }
+
+    fn order(&self, below: Top, above: u16) -> Order {
+        Order {
+            level: below.level.saturating_add(above),
+            reach: self.view.reach,
+        }
+    }
+
+    /// The top that something at `site` which covers `areas` lies on.
+    fn below(&self, site: Site, areas: &[Area]) -> Top {
+        let surfaces = site.owner.map_or(0, |owner| owner.surfaces);
+        let floor = f32::from(surfaces) * height::SURFACE;
+        let mut below = self.stack.below(areas, floor);
+        below.height += self.view.spread;
+        below
+    }
+
+    /// These return `false` for what this crate does not know how to show.
     fn show_shape(
         &mut self,
         site: Site,
         geometry: ShapeGeometry,
         fill: Option<RecordedPaint>,
         border: Option<Border>,
-    ) -> Option<()> {
-        match geometry {
+    ) -> Result<bool, SolidError> {
+        let (at, form, rise) = match geometry {
             ShapeGeometry::Rect { shape, .. } => {
-                self.show_box(site, Corners::new(shape, site.cut()), fill, border)
+                return self.show_box(site, Corners::new(shape, site.cut()), fill, border);
             }
             ShapeGeometry::InsetRect { shape, inset, .. } => {
-                let [x, y, width, height] = site.seen;
                 let inset = inset.get();
+                let whole = inset_area(site.whole, inset);
+                let [x, y, width, height] = site.seen;
+                let seen = Rect::new(x, y, width, height)?;
+                let [x, y, width, height] = whole;
+                let seen = seen.intersection(Rect::new(x, y, width, height)?);
                 let site = Site {
-                    seen: [
-                        x + inset,
-                        y + inset,
-                        (width - inset * 2.0).max(0.0),
-                        (height - inset * 2.0).max(0.0),
-                    ],
+                    whole,
+                    seen: seen.values(),
                     ..site
                 };
-                self.show_box(site, Corners::new(shape, CutSides::default()), fill, border)
+                let corners = Corners::new(shape, site.cut()).inset(inset);
+                return self.show_box(site, corners, fill, border);
             }
             ShapeGeometry::Arc(arc) => {
-                let center = Vec2::new(arc.center().x(), arc.center().y());
-                let ink = Ink::new(self.scene, fill?, center)?;
-                let width = arc.width().get();
-                let form = Form::Tube {
-                    radius: form::Step::new(arc.radius().get()),
-                    start: form::Step::new(arc.start_degrees()),
-                    sweep: form::Step::new(arc.sweep_degrees()),
-                    width: form::Step::new(width),
-                };
-                let z = self.below(site, &[site.seen]);
-                self.want_solid(site, center, z, form, &ink);
-                self.stack.place(&[site.seen], z + width / 2.0);
-                Some(())
+                let form = Form::tube(
+                    arc.radius().get(),
+                    arc.start_degrees(),
+                    arc.sweep_degrees(),
+                    arc.width().get(),
+                );
+                let at = Vec2::new(arc.center().x(), arc.center().y());
+                (at, form, arc.width().get() / 2.0)
             }
             ShapeGeometry::Triangle(triangle) => {
-                let middle = site.middle();
-                let ink = Ink::new(self.scene, fill?, middle)?;
+                let at = middle(site.whole);
                 let corners = triangle.vertices();
-                let corners = corners.map(|p| Vec2::new(p.x() - middle.x, middle.y - p.y()));
-                let z = self.below(site, &[site.seen]);
-                let form = Form::prism(corners, height::TRIANGLE);
-                self.want_solid(site, middle, z, form, &ink);
-                self.stack.place(&[site.seen], z + height::TRIANGLE);
-                Some(())
+                let corners = corners.map(|p| Vec2::new(p.x() - at.x, at.y - p.y()));
+                (at, Form::prism(corners, height::TRIANGLE), height::TRIANGLE)
             }
-            _ => None,
-        }
+            _ => return Ok(false),
+        };
+        let Some(ink) = fill.and_then(|paint| Ink::new(self.scene, paint)) else {
+            return Ok(false);
+        };
+        let clips = self.clips(site, at, None);
+        let below = self.below(site, &[site.seen]);
+        let order = self.order(below, 0);
+        self.want_solid(site, (at, below.height), form, &ink, clips, order)?;
+        self.stack
+            .place(&[site.seen], Top::after(order.level, below.height + rise));
+        Ok(true)
     }
 
     fn show_box(
         &mut self,
         site: Site,
-        corners: Corners,
+        mut corners: Corners,
         fill: Option<RecordedPaint>,
         border: Option<Border>,
-    ) -> Option<()> {
+    ) -> Result<bool, SolidError> {
         if site.seen[2] <= 0.0 || site.seen[3] <= 0.0 {
-            return Some(());
+            return Ok(true);
         }
-        let middle = site.middle();
-        let ink = |paint| Ink::new(self.scene, paint, middle);
-        let fill = fill.map(|paint| ink(paint).ok_or(())).transpose().ok()?;
-        let edge = match border {
-            Some(border) => Some((border.width().get(), ink(border.paint())?)),
-            None => None,
+        let ink = |paint| Ink::new(self.scene, paint);
+        let edge = border.map(|border| (border.width().get(), ink(border.paint())));
+        let (fill, edge) = match (fill.map(ink), edge) {
+            (Some(None), _) | (_, Some((_, None))) => return Ok(false),
+            (fill, edge) => (
+                fill.flatten().filter(|ink| !ink.is_invisible()),
+                edge.and_then(|(width, ink)| Some((width, ink?)))
+                    .filter(|(width, ink)| *width > 0.0 && !ink.is_invisible()),
+            ),
         };
-        let fill = fill.filter(|ink| !ink.is_invisible());
-        let edge = edge.filter(|(width, ink)| *width > 0.0 && !ink.is_invisible());
         // A border alone is often drawn after what it surrounds.
         let covers = match (&fill, &edge) {
-            (None, None) => return Some(()),
+            (None, None) => return Ok(true),
             (None, Some((width, _))) => edges(site.seen, *width).to_vec(),
             (Some(_), _) => vec![site.seen],
         };
-        let z = self.below(site, &covers);
+        let below = self.below(site, &covers);
         let thickness = site.thickness();
         if let Some(ink) = &fill {
+            let at = middle(site.seen);
+            let clips = self.clips(site, at, Some(&mut corners));
             let inset = edge.as_ref().map_or(0.0, |(width, _)| width * 0.5);
-            let form = Form::plate(site.size(), corners, inset, thickness);
-            self.want_solid(site, middle, z, form, ink);
+            let form = Form::plate(size(site.seen), corners, inset, thickness);
+            let order = self.order(below, 0);
+            self.want_solid(site, (at, below.height), form, ink, clips, order)?;
         }
         if let Some((width, ink)) = &edge {
-            let form = Form::frame(site.size(), corners, *width, thickness + height::BORDER);
-            self.want_solid(site, middle, z, form, ink);
+            let cut = site.cut().any();
+            let area = if cut { site.whole } else { site.seen };
+            let at = middle(area);
+            // A border that is cut off is open where it was.
+            let clips = self.clips(site, at, (!cut).then_some(&mut corners));
+            let form = Form::frame(size(area), corners, *width, thickness + height::BORDER);
+            let order = self.order(below, 1);
+            self.want_solid(site, (at, below.height), form, ink, clips, order)?;
         }
-        self.stack.place(&covers, z + thickness);
-        Some(())
+        let last = self.order(below, u16::from(edge.is_some())).level;
+        self.stack
+            .place(&covers, Top::after(last, below.height + thickness));
+        Ok(true)
     }
 
     fn show_mask(
@@ -606,11 +748,23 @@ impl Builder<'_, '_> {
         site: Site,
         mask: &MaskImage,
         paint: RecordedPaint,
+        blend: MaskBlend,
         turn: QuarterTurn,
-    ) -> Option<()> {
-        let ink = Ink::new(self.scene, paint, site.middle())?;
+    ) -> Result<bool, SolidError> {
+        let Some(ink) = Ink::new(self.scene, paint) else {
+            return Ok(false);
+        };
+        let look = Look {
+            contrast: ink
+                .main_color()
+                .map_or(0.0, |color| blend.contrast_factor(color)),
+            ink,
+            turn,
+        };
         let key = PictureKey::Coverage(mask.content_key());
-        self.show_picture(site, key, ink.flat(), turn, || coverage_image(mask))
+        self.show_picture(site, key, &look, |stores| {
+            stores.images.add(coverage_image(mask))
+        })
     }
 
     /// Shows the coverage of a vector, as text already is.
@@ -619,10 +773,9 @@ impl Builder<'_, '_> {
         site: Site,
         place: VectorPlace,
         paint: RecordedPaint,
-    ) -> Result<(), SolidError> {
+    ) -> Result<bool, SolidError> {
         let Some(vector) = self.scene.vector(place.vector) else {
-            self.unsupported += 1;
-            return Ok(());
+            return Ok(false);
         };
         let key = VectorKey {
             content: vector.content_key(),
@@ -645,29 +798,26 @@ impl Builder<'_, '_> {
             mask
         };
         let Some((whole, mask)) = covered else {
-            return Ok(());
+            return Ok(true);
         };
         let site = Site {
             whole,
-            seen: clipped(whole, place.clip)?,
+            seen: self.clipped(whole, place.clip)?,
             ..site
         };
-        let shown = self.show_mask(site, &mask, paint, QuarterTurn::None);
-        self.unsupported += usize::from(shown.is_none());
-        Ok(())
+        self.show_mask(site, &mask, paint, MaskBlend::Linear, QuarterTurn::None)
     }
 
     fn show_picture(
         &mut self,
         site: Site,
         key: PictureKey,
-        tint: [f32; 4],
-        turn: QuarterTurn,
-        make: impl FnOnce() -> Image,
-    ) -> Option<()> {
+        look: &Look,
+        make: impl FnOnce(&mut Stores) -> Handle<Image>,
+    ) -> Result<bool, SolidError> {
         let ([x, y, width, height], seen) = (site.whole, site.seen);
-        if seen[2] <= 0.0 || seen[3] <= 0.0 || tint[3] <= 0.0 {
-            return Some(());
+        if seen[2] <= 0.0 || seen[3] <= 0.0 || look.ink.is_invisible() {
+            return Ok(true);
         }
         let part = [
             (seen[0] - x) / width,
@@ -675,44 +825,56 @@ impl Builder<'_, '_> {
             (seen[0] + seen[2] - x) / width,
             (seen[1] + seen[3] - y) / height,
         ];
-        let material = MaterialKey::picture(key, tint, site.opacity);
+        let at = middle(seen);
+        // The picture itself is cut straight, so only the corners are left.
+        let clips = self.clips(site, at, Some(&mut Corners::SQUARE.clone()));
+        let below = self.below(site, &[seen]);
+        let order = self.order(below, 0);
+        let material = MaterialKey::new(&look.ink, site.opacity, at, clips, order).with_picture(
+            key,
+            look.contrast,
+            order,
+        );
         if !self.shown.materials.contains_key(&material) {
-            let image = self.stores.images.add(make());
-            let handle = self.stores.materials.add(material.build(Some(image)));
+            let image = make(self.stores);
+            let built = material.build(&look.ink, Some(image), self.stores)?;
+            let handle = self.stores.materials.add(built);
             self.shown.materials.insert(material, handle);
         }
-        let mesh = MeshKey {
-            form: Form::picture(site.size(), part, turn),
-            shade: None,
-        };
+        let z = below.height + height::PICTURE;
+        self.want(
+            site,
+            (at, z),
+            Form::picture(size(seen), part, look.turn),
+            material,
+        );
+        self.stack.place(&[seen], Top::after(order.level, z));
+        Ok(true)
+    }
+
+    fn want_solid(
+        &mut self,
+        site: Site,
+        place: (Vec2, f32),
+        form: Form,
+        ink: &Ink,
+        clips: Clips,
+        order: Order,
+    ) -> Result<(), SolidError> {
+        let material = MaterialKey::new(ink, site.opacity, place.0, clips, order);
+        if !self.shown.materials.contains_key(&material) {
+            let built = material.build(ink, None, self.stores)?;
+            let handle = self.stores.materials.add(built);
+            self.shown.materials.insert(material, handle);
+        }
+        self.want(site, place, form, material);
+        Ok(())
+    }
+
+    fn want(&mut self, site: Site, (at, z): (Vec2, f32), mesh: Form, material: MaterialKey) {
         let meshes = &mut self.stores.meshes;
         let built = self.shown.meshes.entry(mesh);
-        built.or_insert_with(|| meshes.add(form::build(mesh.form, None)));
-        let z = self.below(site, &[seen]) + height::PICTURE;
-        self.want(site, site.middle(), z, mesh, material);
-        self.stack.place(&[seen], z);
-        Some(())
-    }
-
-    fn want_solid(&mut self, site: Site, at: Vec2, z: f32, form: Form, ink: &Ink) {
-        if ink.is_invisible() {
-            return;
-        }
-        let shade = ink.shade();
-        let mesh = MeshKey {
-            form,
-            shade: shade.map(crate::ink::Shade::key),
-        };
-        let material = MaterialKey::solid(ink, site.opacity);
-        let (meshes, materials) = (&mut self.stores.meshes, &mut self.stores.materials);
-        let built = self.shown.meshes.entry(mesh);
-        built.or_insert_with(|| meshes.add(form::build(form, shade)));
-        let mixed = self.shown.materials.entry(material);
-        mixed.or_insert_with(|| materials.add(material.build(None)));
-        self.want(site, at, z, mesh, material);
-    }
-
-    fn want(&mut self, site: Site, at: Vec2, z: f32, mesh: MeshKey, material: MaterialKey) {
+        built.or_insert_with(|| meshes.add(form::build(mesh)));
         let [x, y, ..] = site.owner.map_or([0.0; 4], |owner| owner.area);
         self.wanted.push(Wanted {
             owner: site.owner.map(|owner| owner.id),
@@ -721,6 +883,27 @@ impl Builder<'_, '_> {
             at: Vec3::new(at.x - x, y - at.y, z),
         });
     }
+}
+
+/// How a picture is shown.
+struct Look {
+    ink: Ink,
+    contrast: f32,
+    turn: QuarterTurn,
+}
+
+/// The box of a layer's clip.
+fn inside(clip: LayerClip) -> Area {
+    inset_area(clip.rect().values(), clip.inset().get())
+}
+
+fn inset_area([x, y, width, height]: Area, inset: f32) -> Area {
+    [
+        x + inset,
+        y + inset,
+        (width - inset * 2.0).max(0.0),
+        (height - inset * 2.0).max(0.0),
+    ]
 }
 
 #[derive(Clone, Copy)]
@@ -752,10 +935,4 @@ fn cover(
     };
     let mask = covered.mask(*mask);
     Ok(mask.map(|mask| (rect.values(), mask.clone())))
-}
-
-fn clipped(area: Area, clip: Option<Rect>) -> Result<Area, SolidError> {
-    let [x, y, width, height] = area;
-    let area = Rect::new(x, y, width, height)?;
-    Ok(clip.map_or(area, |clip| area.intersection(clip)).values())
 }

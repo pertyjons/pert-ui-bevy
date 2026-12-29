@@ -47,6 +47,7 @@
 mod error;
 mod form;
 mod ink;
+mod material;
 mod plugin;
 mod pointer;
 mod stack;

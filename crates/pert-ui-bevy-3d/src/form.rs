@@ -3,7 +3,7 @@
 //! All lengths are logical pixels, with x to the right, y up and z toward the
 //! viewer. A form lies around the origin and stands on z = 0.
 
-use crate::ink::{Shade, ShadeKey};
+use crate::stack::Area;
 use bevy_asset::RenderAssetUsages;
 use bevy_math::{Vec2, Vec3};
 use bevy_mesh::{Indices, Mesh, PrimitiveTopology};
@@ -27,7 +27,7 @@ const CUT_LOSS: f32 = 0.586;
 pub(crate) struct Step(i32);
 
 impl Step {
-    pub(crate) fn new(value: f32) -> Self {
+    fn new(value: f32) -> Self {
         Self((value * 256.0).round() as i32)
     }
 
@@ -45,7 +45,7 @@ fn vector([x, y]: [Step; 2]) -> Vec2 {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum Turn {
+pub(crate) enum Turn {
     Square,
     Round(Step),
     Cut(Step),
@@ -64,7 +64,105 @@ pub(crate) struct CutSides {
     pub(crate) bottom: bool,
 }
 
+impl CutSides {
+    pub(crate) const fn any(self) -> bool {
+        self.left || self.top || self.right || self.bottom
+    }
+}
+
+impl Turn {
+    const fn size(self) -> f32 {
+        match self {
+            Self::Square => 0.0,
+            Self::Round(size) | Self::Cut(size) => size.get(),
+        }
+    }
+}
+
+/// Upper left, upper right, lower right and lower left corner of a box.
+fn corners_of([x, y, width, height]: Area) -> [Vec2; 4] {
+    [
+        Vec2::new(x, y),
+        Vec2::new(x + width, y),
+        Vec2::new(x + width, y + height),
+        Vec2::new(x, y + height),
+    ]
+}
+
+/// Whether `area` has anything in a corner of `around`, whose `sizes` can be
+/// negative.
+pub(crate) fn reaches_corner(area: Area, around: Area, sizes: [f32; 4]) -> bool {
+    let [low, _, high, _] = corners_of(area);
+    let center = Vec2::new(around[0] + around[2] / 2.0, around[1] + around[3] / 2.0);
+    corners_of(around)
+        .into_iter()
+        .zip(sizes)
+        .any(|(corner, size)| {
+            let inner = corner + (center - corner).signum() * size.abs();
+            let (least, most) = (corner.min(inner), corner.max(inner));
+            size != 0.0 && low.cmplt(most).all() && high.cmpgt(least).all()
+        })
+}
+
 impl Corners {
+    /// Takes over the corners of a clip, with `sizes` as [`Self::signed`] gives
+    /// them, where `area` ends in them. Returns `false` if that is not enough to
+    /// keep it inside.
+    pub(crate) fn adopt(&mut self, area: Area, around: Area, sizes: [f32; 4]) -> bool {
+        /// As far as a border can be from the clip inside it.
+        const NEAR: f32 = 1.1;
+        let mut enough = true;
+        let corners = corners_of(area)
+            .into_iter()
+            .zip(corners_of(around))
+            .zip(sizes);
+        for (own, ((corner, outer), size)) in self.0.iter_mut().zip(corners) {
+            if size == 0.0 {
+                continue;
+            }
+            let near = (corner - outer).abs().max_element() < NEAR;
+            if near && own.size() < size.abs() {
+                *own = if size > 0.0 {
+                    Turn::Round(Step::new(size))
+                } else {
+                    Turn::Cut(Step::new(-size))
+                };
+            }
+            let alone = {
+                let mut others = [0.0; 4];
+                let place = corners_of(around).iter().position(|other| *other == outer);
+                if let Some(place) = place {
+                    others[place] = size;
+                }
+                others
+            };
+            enough &= near || !reaches_corner(area, around, alone);
+        }
+        enough
+    }
+
+    /// Sizes of the corners when a border of `inset` around them is taken away,
+    /// for a box of `area`. Cut corners are negative.
+    pub(crate) fn signed(self, area: Area, inset: f32) -> [f32; 4] {
+        let most = area[2].min(area[3]) / 2.0;
+        self.inset(inset).0.map(|turn| match turn {
+            Turn::Square => 0.0,
+            Turn::Round(size) => size.get().min(most),
+            Turn::Cut(size) => -size.get().min(most),
+        })
+    }
+
+    /// The corners inside a border of width `inset`.
+    pub(crate) fn inset(self, inset: f32) -> Self {
+        Self(self.0.map(|turn| match turn {
+            Turn::Round(size) if size.get() > inset => Turn::Round(Step::new(size.get() - inset)),
+            Turn::Cut(size) if size.get() > inset * CUT_LOSS => {
+                Turn::Cut(Step::new(size.get() - inset * CUT_LOSS))
+            }
+            _ => Turn::Square,
+        }))
+    }
+
     pub(crate) const SQUARE: Self = Self([Turn::Square; 4]);
 
     /// The corners of `shape`, but square ones beside a cut side.
@@ -145,6 +243,15 @@ impl Form {
         }
     }
 
+    pub(crate) fn tube(radius: f32, start: f32, sweep: f32, width: f32) -> Self {
+        Self::Tube {
+            radius: Step::new(radius),
+            start: Step::new(start),
+            sweep: Step::new(sweep),
+            width: Step::new(width),
+        }
+    }
+
     pub(crate) fn prism(corners: [Vec2; 3], height: f32) -> Self {
         Self::Prism {
             corners: corners.map(steps),
@@ -161,15 +268,8 @@ impl Form {
     }
 }
 
-/// Decides a whole mesh: its geometry and the colors of its points.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct MeshKey {
-    pub(crate) form: Form,
-    pub(crate) shade: Option<ShadeKey>,
-}
-
-/// Builds `form`, with a color for each point if there is a `shade`.
-pub(crate) fn build(form: Form, shade: Option<&Shade>) -> Mesh {
+/// Builds `form`.
+pub(crate) fn build(form: Form) -> Mesh {
     let mut solid = Solid::default();
     match form {
         Form::Plate {
@@ -195,7 +295,7 @@ pub(crate) fn build(form: Form, shade: Option<&Shade>) -> Mesh {
             solid.picture(vector(size), part.map(f32::from_bits), turn);
         }
     }
-    solid.mesh(shade)
+    solid.mesh()
 }
 
 #[derive(Default)]
@@ -307,24 +407,20 @@ impl Solid {
             .to_vec();
     }
 
-    fn mesh(self, shade: Option<&Shade>) -> Mesh {
-        let colors: Option<Vec<[f32; 4]>> = shade.map(|shade| {
-            let points = self.points.iter();
-            points.map(|point| shade.at(point.truncate())).collect()
-        });
+    fn mesh(self) -> Mesh {
+        // Where the material finds gradients and clips.
+        let flat = self.points.iter().map(|point| [point.x, -point.y]);
+        let flat: Vec<[f32; 2]> = flat.collect();
         // Rays are tested against the points in the main world.
-        let mut mesh = Mesh::new(
+        Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, flat)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.points)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.places)
-        .with_inserted_indices(Indices::U32(self.triangles));
-        if let Some(colors) = colors {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-        }
-        mesh
+        .with_inserted_indices(Indices::U32(self.triangles))
     }
 }
 

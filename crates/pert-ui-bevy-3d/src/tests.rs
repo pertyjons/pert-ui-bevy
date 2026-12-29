@@ -1,6 +1,6 @@
 use crate::{
     PertUiSolidPlugin, SolidCanvas, SolidDiagnostics, SolidLayout, SolidPointer, SolidStats,
-    SolidUi, SolidWidget, sync::SolidPiece,
+    SolidUi, SolidWidget, material::SolidMaterial, sync::SolidPiece,
 };
 use bevy_app::App;
 use bevy_asset::{AssetApp, AssetPlugin, Assets};
@@ -13,8 +13,8 @@ use bevy_ecs::{
 };
 use bevy_image::Image;
 use bevy_math::{Dir3, Quat, Vec3};
-use bevy_mesh::{Mesh, Mesh3d, VertexAttributeValues};
-use bevy_pbr::{MeshMaterial3d, StandardMaterial};
+use bevy_mesh::{Mesh, Mesh3d};
+use bevy_pbr::{Material, MeshMaterial3d};
 use bevy_shape::Ray3d;
 use bevy_transform::{
     TransformPlugin,
@@ -108,7 +108,6 @@ fn show(host: PertUiHost) -> App {
     .init_asset::<Mesh>()
     .init_asset::<bevy_mesh::skinning::SkinnedMeshInverseBindposes>()
     .init_asset::<Image>()
-    .init_asset::<StandardMaterial>()
     .insert_non_send(SolidUi::new(host));
     let canvas = Transform::from_xyz(3.0, -2.0, 1.0)
         .with_rotation(Quat::from_rotation_y(-0.6) * Quat::from_rotation_x(0.4))
@@ -265,7 +264,7 @@ fn assets_that_are_no_longer_shown_are_freed() {
         let world = app.world();
         (
             world.resource::<Assets<Mesh>>().len(),
-            world.resource::<Assets<StandardMaterial>>().len(),
+            world.resource::<Assets<SolidMaterial>>().len(),
             world.resource::<Assets<Image>>().len(),
         )
     };
@@ -368,33 +367,60 @@ fn drawing() -> App {
 fn a_filled_path_is_not_mistaken_for_its_outline() {
     let mut app = drawing();
     assert_eq!(stats(&app).unsupported(), 0);
-    let mut looks = app.world_mut().query::<&MeshMaterial3d<StandardMaterial>>();
-    let materials = app.world().resource::<Assets<StandardMaterial>>();
+    let mut looks = app.world_mut().query::<&MeshMaterial3d<SolidMaterial>>();
+    let materials = app.world().resource::<Assets<SolidMaterial>>();
     let pictures: Vec<_> = looks
         .iter(app.world())
-        .filter_map(|look| materials.get(look)?.base_color_texture.clone())
+        .filter_map(|look| materials.get(look)?.picture.clone())
         .collect();
     assert_eq!(pictures.len(), 2);
     assert_ne!(pictures[0], pictures[1]);
 }
 
+/// Drops of glass on each other, as pictures and as solids.
+struct Glass;
+
+impl Component for Glass {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        let color = p.color(ColorRole::Primary).scale_alpha(0.5)?;
+        for inset in [10.0, 20.0] {
+            let area = Rect::new(inset, inset, 100.0 - inset, 100.0 - inset)?;
+            p.fill_ellipse(area, color)?;
+            p.fill_rect(area, color);
+        }
+        Ok(())
+    }
+}
+
 #[test]
-fn a_radial_gradient_runs_from_the_middle() {
-    let app = drawing();
-    let alphas = app
-        .world()
-        .resource::<Assets<Mesh>>()
-        .iter()
-        .find_map(|(_, mesh)| {
-            let Some(VertexAttributeValues::Float32x4(colors)) =
-                mesh.attribute(Mesh::ATTRIBUTE_COLOR)
-            else {
-                return None;
-            };
-            Some(colors.iter().map(|color| color[3]).collect::<Vec<_>>())
-        });
-    let alphas = alphas.unwrap();
-    let least = alphas.iter().copied().fold(1.0, f32::min);
-    let most = alphas.iter().copied().fold(0.0, f32::max);
-    assert!(least < 0.11 && most > 0.99, "{least} to {most}");
+fn blended_things_are_drawn_from_the_bottom() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    host.mount_tree(Element::new("glass", Glass)).unwrap();
+    let mut app = show(host);
+    let mut pieces = app
+        .world_mut()
+        .query::<(&Transform, &MeshMaterial3d<SolidMaterial>)>();
+    let materials = app.world().resource::<Assets<SolidMaterial>>();
+    let mut orders: Vec<(f32, f32)> = pieces
+        .iter(app.world())
+        .map(|(place, look)| {
+            (
+                place.translation.z,
+                materials.get(look).unwrap().depth_bias(),
+            )
+        })
+        .collect();
+    orders.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(orders.len(), 4);
+    // Further apart than any two places in the interface.
+    let apart = orders.array_windows().map(|[low, high]| high.1 - low.1);
+    assert!(
+        apart.min_by(f32::total_cmp).unwrap() > 200.0 * 0.01,
+        "{orders:?}"
+    );
 }

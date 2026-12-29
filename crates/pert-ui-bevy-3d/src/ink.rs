@@ -1,107 +1,137 @@
-//! Colors, gradients and pictures as Bevy materials.
+//! Colors, gradients and pictures of the scene.
 
-use bevy_asset::{Assets, Handle, RenderAssetUsages};
-use bevy_color::LinearRgba;
+use crate::{SolidError, material::SolidMaterial};
+use bevy_asset::{Assets, RenderAssetUsages};
 use bevy_ecs::system::{ResMut, SystemParam};
-use bevy_image::Image;
-use bevy_material::AlphaMode;
-use bevy_math::Vec2;
+use bevy_image::{Image, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy_math::{Vec2, Vec4};
 use bevy_mesh::Mesh;
-use bevy_pbr::StandardMaterial;
 use bevy_render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use pert_ui_scene::{DisplayList, GradientGeometry, MaskImage, Paint, RasterImage, RecordedPaint};
+use pert_ui_scene::{
+    Color, DisplayList, FrameMapping, Gradient, GradientExtend, GradientGeometry, ImageSampling,
+    MaskImage, Paint, Point, RasterImage, RecordedPaint, Viewport,
+};
 
-/// From mirror at 0 to dull at 1.
-const ROUGHNESS: f32 = 0.55;
-/// How much light bounces off at right angles. More than this and the glare hides
-/// text at some angles.
-const REFLECTANCE: f32 = 0.15;
-/// Alpha that one step of eight bits cannot tell from opaque.
-const OPAQUE: f32 = 0.998;
+/// Texels in the image of a gradient. `solid.wesl` knows the number.
+const RAMP_WIDTH: u16 = 256;
 
 /// Straight-alpha linear channels.
 type Rgba = [f32; 4];
 
-/// How a gradient runs, from the middle of the form with y down.
-#[derive(Clone, Copy, Debug)]
-enum Course {
-    Linear {
-        start: Vec2,
-        axis: Vec2,
-    },
-    Radial {
-        center: Vec2,
-        radii: Vec2,
-        /// The share of the radii where it begins.
-        inner: f32,
-    },
-    /// Nowhere: the form has the mean color.
-    Mean,
-}
-
-/// A gradient across a form.
-#[derive(Clone, Debug)]
-pub(crate) struct Shade {
-    stops: Vec<(f32, Rgba)>,
-    course: Course,
-    ramp: u64,
+/// How a gradient runs over a mesh, from the middle of that with y down. The
+/// numbers are bits.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Course {
+    shape: CourseShape,
+    extend: GradientExtend,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct ShadeKey {
-    ramp: u64,
-    course: [u32; 6],
+enum CourseShape {
+    /// Start and axis.
+    Linear([u32; 4]),
+    /// Center, radii and the share of them where it begins.
+    Radial([u32; 4], u32),
+    /// Center, and start and length in turns.
+    Sweep([u32; 4]),
 }
 
+/// A course as `solid.wesl` wants it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CourseValues {
+    pub(crate) kind: u32,
+    pub(crate) place: Vec4,
+    pub(crate) inner: f32,
+}
+
+impl Course {
+    pub(crate) fn values(self) -> CourseValues {
+        let vector = |bits: [u32; 4]| Vec4::from_array(bits.map(f32::from_bits));
+        let (kind, place, inner) = match self.shape {
+            CourseShape::Linear(place) => (1, place, 0),
+            CourseShape::Radial(place, inner) => (2, place, inner),
+            CourseShape::Sweep(place) => (3, place, 0),
+        };
+        let extend = match self.extend {
+            GradientExtend::Pad => 0,
+            GradientExtend::Repeat => 4,
+            GradientExtend::Reflect => 8,
+        };
+        CourseValues {
+            kind: kind + extend,
+            place: vector(place),
+            inner: f32::from_bits(inner),
+        }
+    }
+}
+
+/// A gradient in the window.
+#[derive(Clone, Debug)]
+pub(crate) struct Shade(Gradient);
+
 impl Shade {
-    pub(crate) fn key(&self) -> ShadeKey {
-        let course = match self.course {
-            Course::Linear { start, axis } => [0.0, start.x, start.y, axis.x, axis.y, 0.0],
-            Course::Radial {
+    pub(crate) fn ramp_key(&self) -> u64 {
+        self.0.ramp_key()
+    }
+
+    /// `None` for geometry that this crate does not know.
+    pub(crate) fn course(&self, middle: Vec2) -> Option<Course> {
+        let size = |[x, y]: [f64; 2]| Vec2::new(x as f32, y as f32);
+        let place = |at: [f64; 2]| size(at) - middle;
+        let bits = |a: Vec2, b: Vec2| [a.x, a.y, b.x, b.y].map(f32::to_bits);
+        let shape = match self.0.geometry() {
+            GradientGeometry::Linear { start, axis } => {
+                CourseShape::Linear(bits(place(start), size(axis)))
+            }
+            GradientGeometry::Radial {
                 center,
                 radii,
                 inner,
-            } => [1.0, center.x, center.y, radii.x, radii.y, inner],
-            Course::Mean => [2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        };
-        ShadeKey {
-            ramp: self.ramp,
-            course: course.map(f32::to_bits),
-        }
-    }
-
-    /// The color of a point, given from the middle of the form with y up.
-    ///
-    /// Stops are mixed in linear light, whatever space the gradient asks for, and
-    /// only the points of the mesh get their color from here.
-    pub(crate) fn at(&self, point: Vec2) -> Rgba {
-        let point = Vec2::new(point.x, -point.y);
-        let along = match self.course {
-            Course::Linear { start, axis } => {
-                (point - start).dot(axis) / axis.length_squared().max(f32::EPSILON)
-            }
-            Course::Radial {
+            } => CourseShape::Radial(bits(place(center), size(radii)), inner.to_bits()),
+            GradientGeometry::Sweep {
                 center,
-                radii,
-                inner,
-            } => (((point - center) / radii).length() - inner) / (1.0 - inner),
-            Course::Mean => return self.mean(),
+                start_degrees,
+                sweep_degrees,
+            } => CourseShape::Sweep(bits(
+                place(center),
+                Vec2::new(start_degrees, sweep_degrees) / 360.0,
+            )),
+            _ => return None,
         };
-        let before = self.stops.iter().rev().find(|(at, _)| *at <= along);
-        let after = self.stops.iter().find(|(at, _)| *at > along);
-        match (before, after) {
-            (Some((from, a)), Some((to, b))) => {
-                let share = (along - from) / (to - from);
-                std::array::from_fn(|i| a[i] + (b[i] - a[i]) * share)
-            }
-            (Some((_, color)), None) | (None, Some((_, color))) => *color,
-            (None, None) => [0.0; 4],
-        }
+        Some(Course {
+            shape,
+            extend: self.0.extend(),
+        })
     }
 
-    fn mean(&self) -> Rgba {
-        let count = self.stops.len().max(1) as f32;
-        std::array::from_fn(|i| self.stops.iter().map(|(_, color)| color[i]).sum::<f32>() / count)
+    /// The colors from the start to the end, mixed as `pert-ui` mixes them.
+    pub(crate) fn ramp(&self) -> Result<Image, SolidError> {
+        let width = f32::from(RAMP_WIDTH);
+        let ends = (Point::default(), Point::new(width, 0.0)?);
+        let stops = self.0.stops();
+        let straight = Gradient::linear(ends.0, ends.1, stops)?.with_space(self.0.space());
+        let viewport = Viewport::new(width, 1.0, 1.0)?;
+        let frame = FrameMapping::new(u32::from(RAMP_WIDTH), 1, viewport)?;
+        let mapping = straight.prepare(&frame)?;
+        let pixels = (0..u32::from(RAMP_WIDTH)).flat_map(|x| {
+            let [red, green, blue, alpha] = straight.sample(mapping, x, 0);
+            let encode = |channel: f32| pert_ui_scene::srgb_encode(channel / alpha.max(1e-4));
+            let alpha = (alpha * 255.0).round() as u8;
+            [encode(red), encode(green), encode(blue), alpha]
+        });
+        let mut image = Image::new(
+            size(u32::from(RAMP_WIDTH), 1),
+            TextureDimension::D2,
+            pixels.collect(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.sampler = ImageSampler::linear();
+        Ok(image)
+    }
+
+    fn alphas(&self) -> impl Iterator<Item = f32> {
+        self.0.stops().iter().map(|(_, color)| color.alpha())
     }
 }
 
@@ -113,36 +143,16 @@ pub(crate) enum Ink {
 }
 
 impl Ink {
-    /// Resolves a paint for a form around `middle` in the window. `None` for
-    /// paints that this crate does not know.
-    pub(crate) fn new(scene: &DisplayList, paint: RecordedPaint, middle: Vec2) -> Option<Self> {
-        let gradient = match paint {
-            Paint::Solid(color) => return Some(Self::Plain(color.channels())),
-            Paint::Gradient(id) => scene.gradient(id)?,
-            _ => return None,
-        };
-        let point = |[x, y]: [f64; 2]| Vec2::new(x as f32, y as f32);
-        let stops = gradient.stops().iter();
-        Some(Self::Shaded(Shade {
-            stops: stops.map(|(at, color)| (*at, color.channels())).collect(),
-            course: match gradient.geometry() {
-                GradientGeometry::Linear { start, axis } => Course::Linear {
-                    start: point(start) - middle,
-                    axis: point(axis),
-                },
-                GradientGeometry::Radial {
-                    center,
-                    radii,
-                    inner,
-                } => Course::Radial {
-                    center: point(center) - middle,
-                    radii: point(radii),
-                    inner,
-                },
-                _ => Course::Mean,
-            },
-            ramp: gradient.ramp_key(),
-        }))
+    /// `None` for paints that this crate does not know.
+    pub(crate) fn new(scene: &DisplayList, paint: RecordedPaint) -> Option<Self> {
+        match paint {
+            Paint::Solid(color) => Some(Self::Plain(color.channels())),
+            Paint::Gradient(id) => {
+                let shade = Shade(scene.gradient(id)?.clone());
+                shade.course(Vec2::ZERO).map(|_| Self::Shaded(shade))
+            }
+            _ => None,
+        }
     }
 
     pub(crate) const fn shade(&self) -> Option<&Shade> {
@@ -152,125 +162,113 @@ impl Ink {
         }
     }
 
-    /// One color for all of it.
-    pub(crate) fn flat(&self) -> Rgba {
+    /// The color that a gradient or a picture is multiplied by.
+    pub(crate) const fn tint(&self) -> Rgba {
         match self {
             Self::Plain(color) => *color,
-            Self::Shaded(shade) => shade.mean(),
+            Self::Shaded(_) => [1.0; 4],
         }
     }
 
-    fn least_alpha(&self) -> f32 {
+    /// The color of all of it, or of its start.
+    pub(crate) fn main_color(&self) -> Option<Color> {
+        match self {
+            Self::Plain([red, green, blue, alpha]) => {
+                Color::from_linear(*red, *green, *blue, *alpha).ok()
+            }
+            Self::Shaded(shade) => shade.0.stops().first().map(|(_, color)| *color),
+        }
+    }
+
+    pub(crate) fn least_alpha(&self) -> f32 {
         match self {
             Self::Plain(color) => color[3],
-            Self::Shaded(shade) => shade.stops.iter().map(|(_, c)| c[3]).fold(1.0, f32::min),
+            Self::Shaded(shade) => shade.alphas().fold(1.0, f32::min),
         }
     }
 
     pub(crate) fn is_invisible(&self) -> bool {
         match self {
             Self::Plain(color) => color[3] <= 0.0,
-            Self::Shaded(shade) => shade.stops.iter().all(|(_, color)| color[3] <= 0.0),
-        }
-    }
-}
-
-/// The content of a picture. The keys are those the scene compares it by.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum PictureKey {
-    Coverage(u64),
-    Color(u64),
-}
-
-/// Decides a whole material.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct MaterialKey {
-    color: [u32; 4],
-    blended: bool,
-    picture: Option<PictureKey>,
-}
-
-impl MaterialKey {
-    /// For a solid form, faded by `opacity`. A shade is in the mesh.
-    pub(crate) fn solid(ink: &Ink, opacity: f32) -> Self {
-        let mut color = match ink {
-            Ink::Plain(color) => *color,
-            Ink::Shaded(_) => [1.0; 4],
-        };
-        color[3] *= opacity;
-        Self {
-            color: color.map(f32::to_bits),
-            blended: ink.least_alpha() * opacity < OPAQUE,
-            picture: None,
-        }
-    }
-
-    pub(crate) fn picture(picture: PictureKey, mut tint: Rgba, opacity: f32) -> Self {
-        tint[3] *= opacity;
-        Self {
-            color: tint.map(f32::to_bits),
-            blended: true,
-            picture: Some(picture),
-        }
-    }
-
-    pub(crate) fn build(self, picture: Option<Handle<Image>>) -> StandardMaterial {
-        let [red, green, blue, alpha] = self.color.map(f32::from_bits);
-        StandardMaterial {
-            base_color: LinearRgba::new(red, green, blue, alpha).into(),
-            // Text keeps its color in any light, to stay readable.
-            unlit: picture.is_some(),
-            base_color_texture: picture,
-            alpha_mode: if self.blended {
-                AlphaMode::Blend
-            } else {
-                AlphaMode::Opaque
-            },
-            perceptual_roughness: ROUGHNESS,
-            reflectance: REFLECTANCE,
-            ..StandardMaterial::default()
+            Self::Shaded(shade) => shade.alphas().all(|alpha| alpha <= 0.0),
         }
     }
 }
 
 pub(crate) fn coverage_image(mask: &MaskImage) -> Image {
-    let white = |alpha: &u8| [255, 255, 255, *alpha];
-    let pixels = mask.pixels().iter().flat_map(white).collect();
-    image(mask.width(), mask.height(), pixels)
-}
-
-pub(crate) fn color_image(source: &RasterImage) -> Image {
-    // Bevy multiplies by alpha when it blends, which these pixels already are.
-    let straight = source.pixels().as_chunks::<4>().0.iter().flat_map(|pixel| {
-        let alpha = f32::from(pixel[3]) / 255.0;
-        let channel = |i: usize| {
-            let linear = pert_ui_scene::srgb_decode(pixel[i]) / alpha.max(1.0 / 255.0);
-            pert_ui_scene::srgb_encode(linear.min(1.0))
+    let mut levels = vec![mask.pixels().to_vec()];
+    let (mut width, mut height) = (mask.width(), mask.height());
+    // Smaller copies keep text calm from afar.
+    while width.max(height) > 1 {
+        let (from, above) = (width as usize, height as usize);
+        (width, height) = ((width / 2).max(1), (height / 2).max(1));
+        let Some(last) = levels.last() else { break };
+        let texel = |x: usize, y: usize| {
+            let at =
+                |x: usize, y: usize| u32::from(last[y.min(above - 1) * from + x.min(from - 1)]);
+            let (x, y) = (x * 2, y * 2);
+            let sum = at(x, y) + at(x + 1, y) + at(x, y + 1) + at(x + 1, y + 1);
+            u8::try_from((sum + 2) / 4).unwrap_or(u8::MAX)
         };
-        [channel(0), channel(1), channel(2), pixel[3]]
-    });
-    image(source.width(), source.height(), straight.collect())
+        let rows = 0..height as usize;
+        let level = rows.flat_map(|y| (0..width as usize).map(move |x| (x, y)));
+        let level = level.map(|(x, y)| texel(x, y)).collect();
+        levels.push(level);
+    }
+    let count = levels.len() as u32;
+    // `Image::new` wants the size of the first level alone.
+    let mut image = Image::new_uninit(
+        size(mask.width(), mask.height()),
+        TextureDimension::D2,
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(levels.concat());
+    image.texture_descriptor.mip_level_count = count;
+    image.sampler = sampler(ImageFilterMode::Linear);
+    image
 }
 
-fn image(width: u32, height: u32, pixels: Vec<u8>) -> Image {
-    let size = Extent3d {
+pub(crate) fn color_image(source: &RasterImage, sampling: ImageSampling) -> Image {
+    let mut image = Image::new(
+        size(source.width(), source.height()),
+        TextureDimension::D2,
+        source.pixels().to_vec(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = match sampling {
+        ImageSampling::Nearest => ImageSampler::nearest(),
+        _ => sampler(ImageFilterMode::Linear),
+    };
+    image
+}
+
+/// Sharp also where the interface is seen from the side.
+fn sampler(filter: ImageFilterMode) -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: filter,
+        min_filter: filter,
+        mipmap_filter: filter,
+        anisotropy_clamp: 16,
+        ..ImageSamplerDescriptor::default()
+    })
+}
+
+const fn size(width: u32, height: u32) -> Extent3d {
+    Extent3d {
         width,
         height,
         depth_or_array_layers: 1,
-    };
-    Image::new(
-        size,
-        TextureDimension::D2,
-        pixels,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    )
+    }
 }
 
 /// The stores that the interface puts its assets in.
 #[derive(SystemParam)]
 pub(crate) struct Stores<'w> {
     pub(crate) meshes: ResMut<'w, Assets<Mesh>>,
-    pub(crate) materials: ResMut<'w, Assets<StandardMaterial>>,
+    pub(crate) materials: ResMut<'w, Assets<SolidMaterial>>,
     pub(crate) images: ResMut<'w, Assets<Image>>,
 }
