@@ -356,6 +356,11 @@ fn add_window_presentation(app: &mut App) {
     }
 }
 
+/// Private, so that an application can keep a waker for another host.
+#[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
+#[derive(Debug, Resource)]
+struct PluginWaker(crate::PertUiWaker);
+
 #[cfg(feature = "winit")]
 fn install_winit_wake_delivery(
     host: NonSendMut<PertUiHost>,
@@ -374,15 +379,15 @@ fn install_winit_wake_delivery(
     }
     #[cfg(not(target_arch = "wasm32"))]
     match crate::PertUiWaker::new(&host, &proxy) {
-        Ok(waker) => commands.insert_resource(waker),
+        Ok(waker) => commands.insert_resource(PluginWaker(waker)),
         Err(err) => diagnostics.record(err),
     }
 }
 
 #[cfg(all(feature = "winit", not(target_arch = "wasm32")))]
-fn schedule_deadline_wake(host: NonSend<PertUiHost>, waker: Option<ResMut<crate::PertUiWaker>>) {
+fn schedule_deadline_wake(host: NonSend<PertUiHost>, waker: Option<ResMut<PluginWaker>>) {
     if let Some(mut waker) = waker {
-        waker.schedule(&host);
+        waker.0.schedule(&host);
     }
 }
 

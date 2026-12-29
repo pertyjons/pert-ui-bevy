@@ -1,6 +1,7 @@
 //! What an application sees of the solid interface.
 
 use crate::{
+    keyboard::Composition,
     pointer::Pointing,
     stack::{Area, Stack},
     tree::{ComponentId, Tree},
@@ -11,7 +12,7 @@ use bevy_math::Vec3;
 use bevy_platform::collections::HashMap;
 use bevy_transform::components::Transform;
 use pert_ui::{SemanticRole, WidgetId};
-use pert_ui_bevy::PertUiHost;
+use pert_ui_bevy::{PertUiBevyError, PertUiHost};
 use std::sync::Arc;
 
 /// The interface to show, as non-send data on Bevy's main thread.
@@ -22,7 +23,8 @@ use std::sync::Arc;
 /// [`PertUiHost::sync_viewport`].
 ///
 /// [`crate::PertUiSolidPlugin`] updates the host. Do not call
-/// [`PertUiHost::tick_at`] on it, since its clock is not the real one.
+/// [`PertUiHost::tick_at`] on it, since its clock is not the real one. It counts as
+/// occluded while the canvas is hidden or missing.
 #[derive(Debug)]
 pub struct SolidUi {
     host: PertUiHost,
@@ -31,8 +33,11 @@ pub struct SolidUi {
     /// Heights of what is shown.
     pub(crate) stack: Stack,
     pub(crate) entities: HashMap<ComponentId, Entity>,
-    /// Where an input method is at work, and in which session.
-    pub(crate) composing: Option<(WidgetId, u64)>,
+    pub(crate) composing: Composition,
+    /// Whether the host was last told that a window has the keyboard.
+    pub(crate) focused: bool,
+    /// Whether the host was last told that nobody sees it.
+    unseen: bool,
     /// Tells it from the others that an application may replace it with.
     identity: Arc<()>,
 }
@@ -47,7 +52,9 @@ impl SolidUi {
             pointing: Pointing::default(),
             stack: Stack::default(),
             entities: HashMap::default(),
-            composing: None,
+            composing: Composition::Idle,
+            focused: true,
+            unseen: false,
             identity: Arc::new(()),
         }
     }
@@ -77,6 +84,22 @@ impl SolidUi {
         let id = self.host.runtime().inspection_id(component).ok()?;
         let area = self.tree.get(ComponentId::new(id))?.area;
         Some(Vec3::new(area[2], area[3], self.front(area)))
+    }
+
+    /// An interface that nobody sees neither animates nor has focus.
+    pub(crate) fn set_unseen(&mut self, unseen: bool) -> Result<(), PertUiBevyError> {
+        if self.unseen == unseen {
+            return Ok(());
+        }
+        self.unseen = unseen;
+        self.host.set_occluded(unseen)
+    }
+
+    /// Forgets the entities, which are gone.
+    pub(crate) fn forget(&mut self) {
+        self.tree = Tree::default();
+        self.stack = Stack::default();
+        self.entities.clear();
     }
 
     pub(crate) const fn identity(&self) -> &Arc<()> {

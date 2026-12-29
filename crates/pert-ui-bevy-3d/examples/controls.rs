@@ -179,6 +179,7 @@ fn mount(world: &mut World) -> Result {
         )),
     )?;
     let mut host = PertUiHost::new(fonts);
+    #[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
     host.use_desktop_clipboard()?;
     let physical = SIZE * SHARPNESS;
     host.sync_viewport(physical.x, physical.y, f64::from(SHARPNESS))?;

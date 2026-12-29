@@ -166,6 +166,7 @@ fn mount(world: &mut World) -> Result {
     // The console brings the only fonts.
     let mut host = PertUiHost::new(FontSource::none());
     let physical = SIZE * SHARPNESS;
+    #[cfg(all(feature = "clipboard", not(target_arch = "wasm32")))]
     host.use_desktop_clipboard()?;
     host.sync_viewport(physical.x, physical.y, f64::from(SHARPNESS))?;
     let console = Console::mount(&mut host, &Survey::new(Seed::HOME), Era::Survey, page)?;

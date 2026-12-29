@@ -8,7 +8,8 @@ use bevy_ecs::{
     change_detection::DetectChangesMut,
     entity::Entity,
     message::MessageReader,
-    system::{Local, NonSendMut, Res, ResMut, SystemParam},
+    resource::Resource,
+    system::{NonSendMut, Res, ResMut, SystemParam},
 };
 use bevy_input::{
     ButtonState,
@@ -17,7 +18,7 @@ use bevy_input::{
 use bevy_platform::hash::FixedHasher;
 use bevy_window::{Ime, WindowFocused};
 use pert_ui::{
-    CommandKey, CommandKeyInput, KeyAction, KeyCode, Modifiers, Runtime, TextPreedit,
+    CommandKey, CommandKeyInput, KeyAction, KeyCode, Modifiers, Runtime, TextPreedit, WidgetId,
     host::HostIntegration,
 };
 use std::hash::BuildHasher;
@@ -30,6 +31,44 @@ pub(crate) struct Typed<'w, 's> {
     focus: MessageReader<'w, 's, WindowFocused>,
     /// The ordinary interface over the window, which comes first.
     hud: Res<'w, Hud>,
+}
+
+/// The modifiers that are down, as of the last update.
+#[derive(Clone, Debug, Default, Resource)]
+pub(crate) struct HeldKeys(Vec<BevyKey>);
+
+impl HeldKeys {
+    pub(crate) fn follow(&mut self, event: &KeyboardInput) {
+        if is_modifier(event.key_code) {
+            self.0.retain(|key| *key != event.key_code);
+            if event.state == ButtonState::Pressed {
+                self.0.push(event.key_code);
+            }
+        }
+    }
+
+    pub(crate) fn modifiers(&self) -> Modifiers {
+        let any = |keys: [BevyKey; 2]| keys.iter().any(|key| self.0.contains(key));
+        Modifiers {
+            shift: any([BevyKey::ShiftLeft, BevyKey::ShiftRight]),
+            control: any([BevyKey::ControlLeft, BevyKey::ControlRight]),
+            alt: any([BevyKey::AltLeft, BevyKey::AltRight]),
+            super_key: any([BevyKey::SuperLeft, BevyKey::SuperRight]),
+        }
+    }
+}
+
+/// What an input method is doing.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Composition {
+    #[default]
+    Idle,
+    /// It composes in this control, in this session of it.
+    Active(WidgetId, u64),
+    /// The control or its session is gone. What comes of it is thrown away.
+    Abandoned,
+    /// The same, and the input method has been told to start over.
+    Resetting,
 }
 
 impl Typed<'_, '_> {
@@ -45,13 +84,13 @@ pub(crate) fn type_keys(
     ui: Option<NonSendMut<SolidUi>>,
     eyes: Eyes,
     mut typed: Typed,
-    mut held: Local<Vec<BevyKey>>,
+    mut held: ResMut<HeldKeys>,
     mut state: ResMut<SolidInputState>,
     mut diagnostics: ResMut<SolidDiagnostics>,
 ) {
     let (Some(mut ui), Some(_)) = (ui, eyes.all().next()) else {
         typed.clear();
-        held.clear();
+        held.0.clear();
         state.set_if_neq(SolidInputState::default());
         return;
     };
@@ -59,7 +98,8 @@ pub(crate) fn type_keys(
     if let Err(error) = forward(&mut ui, &eyes, &mut typed, &mut held, &mut handled) {
         diagnostics.record(&error);
         typed.clear();
-        ui.composing = None;
+        held.0.clear();
+        ui.composing = Composition::Idle;
         if let Err(error) = ui.host_mut().runtime_mut().cancel_input() {
             diagnostics.record(&error);
         }
@@ -77,27 +117,29 @@ fn forward(
     ui: &mut SolidUi,
     eyes: &Eyes,
     typed: &mut Typed,
-    held: &mut Vec<BevyKey>,
+    held: &mut HeldKeys,
     handled: &mut bool,
 ) -> Result<(), SolidError> {
     let covered = typed.hud.wants_keyboard;
     let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
+    let focused = eyes.all().any(|(_, window, ..)| window.focused);
+    if focused && !ui.focused {
+        ui.focused = true;
+        // Gives focus back to its control, for the keys that follow.
+        ui.host_mut().set_focused(true);
+        ui.host_mut().flush_now()?;
+    }
     if !typed.keys.is_empty() || !typed.ime.is_empty() {
         // Keeps the clock right for keys that are held or pressed twice.
         ui.host_mut().flush_now()?;
     }
     for event in typed.keys.read().filter(|event| ours(event.window)) {
-        if is_modifier(event.key_code) {
-            held.retain(|key| *key != event.key_code);
-            if event.state == ButtonState::Pressed {
-                held.push(event.key_code);
-            }
-        }
+        held.follow(event);
         // It still gets releases, or a key could stay down.
         if covered && event.state == ButtonState::Pressed {
             continue;
         }
-        *handled |= press(ui.host_mut().runtime_mut(), event, modifiers(held))?;
+        *handled |= press(ui.host_mut().runtime_mut(), event, held.modifiers())?;
     }
     for event in typed.ime.read() {
         let (Ime::Preedit { window, .. }
@@ -109,13 +151,19 @@ fn forward(
         }
     }
     // Last, so that what was typed before the window lost focus still arrives.
-    for event in typed.focus.read().filter(|event| ours(event.window)) {
-        if !event.focused {
-            // Releases are not reported to a window without focus.
-            held.clear();
-            ui.composing = None;
+    let lost = typed.focus.read();
+    let lost = lost.filter(|event| ours(event.window) && !event.focused);
+    if lost.count() > 0 || focused != ui.focused {
+        // Releases are not reported to a window without focus.
+        held.0.clear();
+        ui.composing = Composition::Idle;
+        ui.focused = focused;
+        ui.host_mut().set_focused(false);
+        if focused {
+            // Another window of the interface has it now.
+            ui.host_mut().set_focused(true);
+            ui.host_mut().flush_now()?;
         }
-        ui.host_mut().set_focused(event.focused);
     }
     Ok(())
 }
@@ -132,16 +180,6 @@ const fn is_modifier(key: BevyKey) -> bool {
             | BevyKey::SuperLeft
             | BevyKey::SuperRight
     )
-}
-
-fn modifiers(held: &[BevyKey]) -> Modifiers {
-    let any = |keys: [BevyKey; 2]| keys.iter().any(|key| held.contains(key));
-    Modifiers {
-        shift: any([BevyKey::ShiftLeft, BevyKey::ShiftRight]),
-        control: any([BevyKey::ControlLeft, BevyKey::ControlRight]),
-        alt: any([BevyKey::AltLeft, BevyKey::AltRight]),
-        super_key: any([BevyKey::SuperLeft, BevyKey::SuperRight]),
-    }
 }
 
 /// Returns whether the interface used the key.
@@ -183,26 +221,37 @@ fn compose(ui: &mut SolidUi, event: &Ime) -> Result<(), SolidError> {
     let recipient = recipient.map(|(control, state)| (control, state.session));
     match event {
         Ime::Preedit { value, cursor, .. } => {
-            if ui.composing.is_none() {
-                ui.composing = recipient;
+            if ui.composing == Composition::Idle
+                && !value.is_empty()
+                && let Some((control, session)) = recipient
+            {
+                ui.composing = Composition::Active(control, session);
             }
-            if let Some((control, session)) = ui.composing.clone() {
-                let cursor = cursor.map(|(start, end)| start..end);
-                let preedit = TextPreedit::new(value.as_str(), cursor)?;
-                let runtime = ui.host_mut().runtime_mut();
-                if !runtime.text_preedit_to(&control, session, &preedit)? {
-                    ui.composing = None;
-                }
+            let Composition::Active(control, session) = ui.composing.clone() else {
+                return Ok(());
+            };
+            let cursor = cursor.map(|(start, end)| start..end);
+            let preedit = TextPreedit::new(value.as_str(), cursor)?;
+            let runtime = ui.host_mut().runtime_mut();
+            if !runtime.text_preedit_to(&control, session, &preedit)? {
+                ui.composing = Composition::Abandoned;
+            } else if value.is_empty() {
+                ui.composing = Composition::Idle;
             }
         }
         Ime::Commit { value, .. } => {
-            if let Some((control, session)) = ui.composing.take().or(recipient) {
+            let recipient = match std::mem::take(&mut ui.composing) {
+                Composition::Idle => recipient,
+                Composition::Active(control, session) => Some((control, session)),
+                Composition::Abandoned | Composition::Resetting => None,
+            };
+            if let Some((control, session)) = recipient {
                 let runtime = ui.host_mut().runtime_mut();
                 // `false` means that the control is gone, and the text with it.
                 runtime.text_input_to(&control, session, value)?;
             }
         }
-        Ime::Enabled { .. } | Ime::Disabled { .. } => ui.composing = None,
+        Ime::Enabled { .. } | Ime::Disabled { .. } => ui.composing = Composition::Idle,
     }
     Ok(())
 }

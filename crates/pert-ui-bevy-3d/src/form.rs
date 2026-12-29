@@ -104,6 +104,31 @@ pub(crate) fn reaches_corner(area: Area, around: Area, sizes: [f32; 4]) -> bool 
         })
 }
 
+impl Turn {
+    /// Takes away at least what a clip with a corner of `size` does, if one corner
+    /// can do that and also what it did before. A cut corner has a negative size.
+    fn cover(&mut self, size: f32) -> bool {
+        let clip = if size > 0.0 {
+            Self::Round(Step::new(size))
+        } else {
+            Self::Cut(Step::new(-size))
+        };
+        let (own, size) = (self.size(), size.abs());
+        match (*self, clip) {
+            (Self::Square, _) => *self = clip,
+            (Self::Round(_), Self::Round(_)) | (Self::Cut(_), Self::Cut(_)) => {
+                if own < size {
+                    *self = clip;
+                }
+            }
+            (Self::Cut(_), _) => return own >= size,
+            // A round corner takes away less in its middle.
+            (Self::Round(_), _) => return own * CUT_LOSS >= size,
+        }
+        true
+    }
+}
+
 impl Corners {
     /// Takes over the corners of a clip, with `sizes` as [`Self::signed`] gives
     /// them, where `area` ends in them. Returns `false` if that is not enough to
@@ -111,32 +136,20 @@ impl Corners {
     pub(crate) fn adopt(&mut self, area: Area, around: Area, sizes: [f32; 4]) -> bool {
         /// As far as a border can be from the clip inside it.
         const NEAR: f32 = 1.1;
+        let most = area[2].min(area[3]) / 2.0;
         let mut enough = true;
-        let corners = corners_of(area)
-            .into_iter()
-            .zip(corners_of(around))
-            .zip(sizes);
-        for (own, ((corner, outer), size)) in self.0.iter_mut().zip(corners) {
+        let ends = corners_of(area).into_iter().zip(corners_of(around));
+        for (i, (corner, outer)) in ends.enumerate() {
+            let size = sizes[i];
             if size == 0.0 {
                 continue;
             }
             let near = (corner - outer).abs().max_element() < NEAR;
-            if near && own.size() < size.abs() {
-                *own = if size > 0.0 {
-                    Turn::Round(Step::new(size))
-                } else {
-                    Turn::Cut(Step::new(-size))
-                };
-            }
-            let alone = {
-                let mut others = [0.0; 4];
-                let place = corners_of(around).iter().position(|other| *other == outer);
-                if let Some(place) = place {
-                    others[place] = size;
-                }
-                others
-            };
-            enough &= near || !reaches_corner(area, around, alone);
+            // A low form has no room for a large corner.
+            let taken = near && size.abs() <= most && self.0[i].cover(size);
+            let mut alone = [0.0; 4];
+            alone[i] = size;
+            enough &= taken || !reaches_corner(area, around, alone);
         }
         enough
     }
@@ -165,24 +178,40 @@ impl Corners {
 
     pub(crate) const SQUARE: Self = Self([Turn::Square; 4]);
 
-    /// The corners of `shape`, but square ones beside a cut side.
-    pub(crate) fn new(shape: Shape, cut: CutSides) -> Self {
-        let turn = |position, gone: bool| {
+    /// The corners of `shape`.
+    pub(crate) fn new(shape: Shape) -> Self {
+        let places = [
+            CornerPosition::TopLeft,
+            CornerPosition::TopRight,
+            CornerPosition::BottomRight,
+            CornerPosition::BottomLeft,
+        ];
+        Self(places.map(|position| {
             let corner = shape.corner(position);
             let size = corner.size().get();
             match corner.kind() {
-                _ if gone || size <= 0.0 => Turn::Square,
+                _ if size <= 0.0 => Turn::Square,
                 CornerKind::Cut => Turn::Cut(Step::new(size)),
                 CornerKind::Round => Turn::Round(Step::new(size)),
                 _ => Turn::Square,
             }
-        };
-        Self([
-            turn(CornerPosition::TopLeft, cut.top || cut.left),
-            turn(CornerPosition::TopRight, cut.top || cut.right),
-            turn(CornerPosition::BottomRight, cut.bottom || cut.right),
-            turn(CornerPosition::BottomLeft, cut.bottom || cut.left),
-        ])
+        }))
+    }
+
+    /// The same corners, but square ones beside a cut side.
+    pub(crate) fn beside(mut self, cut: CutSides) -> Self {
+        let gone = [
+            cut.top || cut.left,
+            cut.top || cut.right,
+            cut.bottom || cut.right,
+            cut.bottom || cut.left,
+        ];
+        for (turn, gone) in self.0.iter_mut().zip(gone) {
+            if gone {
+                *turn = Turn::Square;
+            }
+        }
+        self
     }
 }
 

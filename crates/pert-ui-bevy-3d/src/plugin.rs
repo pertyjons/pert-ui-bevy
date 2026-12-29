@@ -59,6 +59,7 @@ impl Plugin for PertUiSolidPlugin {
             .init_resource::<SolidDiagnostics>()
             .init_resource::<SolidInputState>()
             .init_resource::<input::Hud>()
+            .init_resource::<keyboard::HeldKeys>()
             .init_resource::<PertUiExternalTextures>()
             .init_resource::<sync::Shown>()
             // Headless apps lack the plugins that register these.
@@ -133,6 +134,8 @@ fn wake(
     mut diagnostics: ResMut<SolidDiagnostics>,
 ) {
     let (Some(ui), Some(proxy), false) = (ui, proxy, *failed) else {
+        // Stops its thread.
+        *waker = None;
         return;
     };
     let same_ui = |identity: &Arc<()>| Arc::ptr_eq(identity, ui.identity());

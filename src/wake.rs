@@ -1,7 +1,6 @@
 //! Timer thread waking a reactive event loop for `pert-ui` deadlines.
 
 use crate::{PertUiBevyError, PertUiHost};
-use bevy_ecs::resource::Resource;
 use bevy_winit::{EventLoopProxyWrapper, WinitUserEvent};
 use pert_ui::host::HostIntegration;
 use std::{
@@ -16,7 +15,7 @@ use std::{
 /// [`crate::PertUiPlugin`] has one for its own host. An application that owns
 /// another host needs this only with a reactive `bevy_winit::WinitSettings`, and
 /// calls [`Self::schedule`] after it has ticked the host.
-#[derive(Debug, Resource)]
+#[derive(Debug)]
 pub struct PertUiWaker(DeadlineWaker);
 
 impl PertUiWaker {

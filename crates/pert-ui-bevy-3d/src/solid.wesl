@@ -116,7 +116,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         seen *= saturate(0.5 - past / pixel);
     }
     color.a *= seen;
-    if color.a <= 0.0 || (solid.kinds.w == ALPHA_CUT && seen < 0.02) {
+    var least = 0.02;
+    // Without several samples for each pixel, a pixel is there or not.
+@if(MAY_DISCARD)
+    least = 0.5;
+    if color.a <= 0.0 || (solid.kinds.w == ALPHA_CUT && seen < least) {
         discard;
     }
 

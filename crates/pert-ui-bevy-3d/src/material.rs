@@ -55,6 +55,11 @@ impl SolidMaterial {
     pub(crate) fn rounds(&self) -> u32 {
         self.values.kinds.z
     }
+
+    /// How the shader changes the coverage of its picture.
+    pub(crate) fn contrast(&self) -> f32 {
+        self.values.details.y
+    }
 }
 
 impl Material for SolidMaterial {
@@ -62,6 +67,11 @@ impl Material for SolidMaterial {
         AssetPath::from_path_buf(embedded_path!("solid.wesl"))
             .with_source("embedded")
             .into()
+    }
+
+    /// The prepass would write the depth of parts that a clip takes away.
+    fn enable_prepass() -> bool {
+        false
     }
 
     fn alpha_mode(&self) -> AlphaMode {

@@ -2,8 +2,8 @@
 
 use crate::{SolidError, stack::Area};
 use pert_ui_scene::{
-    Color, DisplayList, DrawCommand, FrameMapping, MaskImage, PreparedShadow, Rect, Shadow,
-    ShadowCaster, VectorGeometry, VectorRasterizer, Viewport,
+    Color, DisplayList, DrawCommand, FrameMapping, MaskBlend, MaskImage, PreparedShadow,
+    QuarterTurn, Rect, Shadow, ShadowCaster, VectorGeometry, VectorRasterizer, Viewport,
 };
 
 /// What a glow comes from, when that is not a box.
@@ -70,7 +70,7 @@ impl Glow<'_> {
     }
 
     /// Where it shines and how much, as the renderers of `pert-ui` have it.
-    pub(crate) fn cover(&self) -> Result<Option<(Area, MaskImage)>, SolidError> {
+    pub(crate) fn cover(&self) -> Result<Option<Covered>, SolidError> {
         match self.caster {
             ShadowCaster::Shape { rect, shape, .. } => self.cover_box(|mapping| {
                 PreparedShadow::new(rect, shape, self.shadow, self.clip, mapping)
@@ -98,7 +98,7 @@ impl Glow<'_> {
             &FrameMapping,
         )
             -> Result<Option<PreparedShadow>, pert_ui_scene::ShapePrepareError>,
-    ) -> Result<Option<(Area, MaskImage)>, SolidError> {
+    ) -> Result<Option<Covered>, SolidError> {
         let frame = self.viewport.frame_extent();
         let mapping = FrameMapping::new(frame.width(), frame.height(), self.viewport)?;
         let Some(prepared) = prepare(&mapping)? else {
@@ -117,7 +117,12 @@ impl Glow<'_> {
             width as f32 * across,
             height as f32 * down,
         ];
-        Ok(Some((area, mask)))
+        Ok(Some(Covered {
+            area,
+            mask,
+            blend: MaskBlend::Linear,
+            turn: QuarterTurn::None,
+        }))
     }
 }
 
@@ -137,12 +142,34 @@ impl KeptGlow {
     }
 }
 
+/// Coverage, and how it is meant.
+#[derive(Clone)]
+pub(crate) struct Covered {
+    pub(crate) area: Area,
+    pub(crate) mask: MaskImage,
+    pub(crate) blend: MaskBlend,
+    pub(crate) turn: QuarterTurn,
+}
+
 /// The coverage of the only command in `scene`, or `None` if nothing of it shows.
-pub(crate) fn cover(scene: &DisplayList) -> Result<Option<(Area, MaskImage)>, SolidError> {
+pub(crate) fn cover(scene: &DisplayList) -> Result<Option<Covered>, SolidError> {
     let covered = VectorRasterizer::default().prepare(scene)?;
-    let [DrawCommand::DrawMask { rect, mask, .. }] = covered.commands() else {
+    let [
+        DrawCommand::DrawMask {
+            rect,
+            mask,
+            blend,
+            turn,
+            ..
+        },
+    ] = covered.commands()
+    else {
         return Ok(None);
     };
-    let mask = covered.mask(*mask);
-    Ok(mask.map(|mask| (rect.values(), mask.clone())))
+    Ok(covered.mask(*mask).map(|mask| Covered {
+        area: rect.values(),
+        mask: mask.clone(),
+        blend: *blend,
+        turn: *turn,
+    }))
 }

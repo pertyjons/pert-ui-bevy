@@ -1,6 +1,9 @@
 //! The mouse of a window, through a camera that sees the interface.
 
-use crate::{SolidCanvas, SolidDiagnostics, SolidError, SolidPointer, SolidStats, SolidUi};
+use crate::{
+    SolidCanvas, SolidDiagnostics, SolidError, SolidPointer, SolidStats, SolidUi,
+    keyboard::{Composition, HeldKeys},
+};
 use bevy_camera::{Camera, NormalizedRenderTarget, RenderTarget};
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut},
@@ -14,6 +17,7 @@ use bevy_ecs::{
 };
 use bevy_input::{
     ButtonState,
+    keyboard::KeyboardInput,
     mouse::{MouseButton, MouseButtonInput, MouseScrollUnit, MouseWheel},
 };
 use bevy_math::Vec2;
@@ -22,7 +26,7 @@ use bevy_transform::components::GlobalTransform;
 use bevy_window::{CursorIcon, PrimaryWindow, RequestRedraw, SystemCursorIcon, Window};
 use pert_ui::{PointerButton, PointerKind, host::HostIntegration};
 use pert_ui_bevy::{PertUiInputState, map_cursor_icon};
-use pert_ui_scene::Point;
+use pert_ui_scene::{Point, Rect};
 
 /// Logical pixels for each line of a wheel.
 const LINE: f32 = 32.0;
@@ -123,14 +127,22 @@ impl Eyes<'_, '_> {
             })
     }
 
-    /// The window with the mouse in the view of a camera, and the ray there.
+    /// The window with the mouse in the view of a camera, and the ray there. The
+    /// camera that draws last is the one in front.
     fn ray(&self) -> Option<(Entity, Ray3d)> {
-        self.all().find_map(|(entity, window, camera, place)| {
+        let rays = self.all().filter_map(|(entity, window, camera, place)| {
             let view = camera.logical_viewport_rect()?;
             let at = window.cursor_position().filter(|at| view.contains(*at))?;
-            let ray = camera.viewport_to_world(place, at - view.min).ok()?;
-            Some((entity, ray))
-        })
+            let ray = camera.viewport_to_world(place, at).ok()?;
+            Some((camera.order, (entity, ray)))
+        });
+        rays.max_by_key(|(order, _)| *order).map(|(_, seen)| seen)
+    }
+
+    /// The camera of the window with the keyboard.
+    fn reader(&self) -> Option<Eye<'_>> {
+        let focused = self.all().filter(|(_, window, ..)| window.focused);
+        focused.max_by_key(|(_, _, camera, _)| camera.order)
     }
 }
 
@@ -139,6 +151,8 @@ impl Eyes<'_, '_> {
 pub(crate) struct Mouse<'w, 's> {
     buttons: MessageReader<'w, 's, MouseButtonInput>,
     wheel: MessageReader<'w, 's, MouseWheel>,
+    keys: MessageReader<'w, 's, KeyboardInput>,
+    held: Res<'w, HeldKeys>,
     canvas: Option<Single<'w, 's, Ref<'static, GlobalTransform>, With<SolidCanvas>>>,
     stats: Res<'w, SolidStats>,
     /// The ordinary interface over the window, which comes first.
@@ -154,8 +168,29 @@ pub(crate) struct MouseMemory {
     fresh: u8,
     /// Buttons that were pressed beside the interface.
     outside: Vec<PointerButton>,
+    /// Whether there were any in this update, so that the release of the last one
+    /// also belongs to the application.
+    was_outside: bool,
+    /// Whether a window of the interface had the keyboard.
+    focused: bool,
     /// Whether the last event was for the interface.
     inside: bool,
+}
+
+impl MouseMemory {
+    /// Leaves a button to the application.
+    fn give_away(&mut self, button: PointerButton, pointer: &mut SolidPointer) {
+        self.outside.push(button);
+        self.was_outside = true;
+        pointer.release_focus();
+    }
+
+    /// Whether `button` was the application's until now.
+    fn take_back(&mut self, button: PointerButton) -> bool {
+        let before = self.outside.len();
+        self.outside.retain(|held| *held != button);
+        self.outside.len() < before
+    }
 }
 
 pub(crate) fn point(
@@ -169,6 +204,7 @@ pub(crate) fn point(
     if eyes.cameras.is_empty() {
         mouse.buttons.clear();
         mouse.wheel.clear();
+        mouse.keys.clear();
         return;
     }
     if let Err(error) = follow(&eyes, &mut mouse, &mut pointer, &mut memory) {
@@ -177,7 +213,7 @@ pub(crate) fn point(
         mouse.wheel.clear();
         memory.outside.clear();
     }
-    let wants_pointer = pointer.is_held() || (memory.inside && memory.outside.is_empty());
+    let wants_pointer = pointer.is_held() || (memory.inside && !memory.was_outside);
     let next = SolidInputState {
         wants_pointer,
         ..*state
@@ -191,6 +227,17 @@ fn follow(
     pointer: &mut SolidPointer,
     memory: &mut MouseMemory,
 ) -> Result<(), SolidError> {
+    let focused = eyes.all().any(|(_, window, ..)| window.focused);
+    if std::mem::replace(&mut memory.focused, focused) && !focused {
+        // Their releases may never arrive.
+        memory.outside.clear();
+    }
+    memory.was_outside = !memory.outside.is_empty();
+    let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
+    let mut held = mouse.held.clone();
+    for event in mouse.keys.read().filter(|event| ours(event.window)) {
+        held.follow(event);
+    }
     let covered = mouse.hud.wants_pointer;
     let seen = eyes.ray().filter(|_| !covered || pointer.is_held());
     let ray = seen.map(|(_, ray)| ray);
@@ -210,13 +257,11 @@ fn follow(
     let was_here = std::mem::replace(&mut memory.ray, ray.or(last)).is_some();
     let Some(ray) = memory.ray else {
         mouse.wheel.clear();
-        let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
         for event in mouse.buttons.read().filter(|event| ours(event.window)) {
             let button = pointer_button(event.button);
-            memory.outside.retain(|held| *held != button);
+            memory.take_back(button);
             if event.state == ButtonState::Pressed {
-                memory.outside.push(button);
-                pointer.release_focus();
+                memory.give_away(button, pointer);
             }
         }
         memory.inside = false;
@@ -224,19 +269,22 @@ fn follow(
         return if was_here { pointer.leave() } else { Ok(()) };
     };
     if moved || !mouse.buttons.is_empty() || !mouse.wheel.is_empty() {
+        pointer.hold(held.modifiers())?;
         memory.inside = claims(pointer, ray, PointerKind::Move)?;
     }
     let here = |window: Entity| seen.is_none_or(|(seen, _)| seen == window);
-    for event in mouse.buttons.read().filter(|event| here(event.window)) {
+    for event in mouse.buttons.read().filter(|event| ours(event.window)) {
         let button = pointer_button(event.button);
-        memory.outside.retain(|held| *held != button);
+        let was_away = memory.take_back(button);
         match event.state {
             ButtonState::Pressed => {
-                if !claims(pointer, ray, PointerKind::Press(button))? {
-                    memory.outside.push(button);
-                    pointer.release_focus();
+                // While the application holds a button it gets the others too.
+                let away = !memory.outside.is_empty() || !here(event.window);
+                if away || !claims(pointer, ray, PointerKind::Press(button))? {
+                    memory.give_away(button, pointer);
                 }
             }
+            ButtonState::Released if was_away => {}
             ButtonState::Released => {
                 claims(pointer, ray, PointerKind::Release(button))?;
             }
@@ -245,7 +293,11 @@ fn follow(
     for event in mouse.wheel.read().filter(|event| here(event.window)) {
         let step = match event.unit {
             MouseScrollUnit::Line => LINE,
-            MouseScrollUnit::Pixel => 1.0,
+            // These are physical.
+            MouseScrollUnit::Pixel => {
+                let window = eyes.windows.get(event.window);
+                window.map_or(1.0, |(_, window)| window.scale_factor().recip())
+            }
         };
         let down = Point::new(-event.x * step, -event.y * step)?;
         claims(pointer, ray, PointerKind::Scroll(down))?;
@@ -288,43 +340,56 @@ pub(crate) fn sync_window(
     mut commands: Commands,
     mut redraw: MessageWriter<RequestRedraw>,
 ) {
-    let (Some(mut ui), Some(canvas)) = (ui, canvas) else {
-        return;
-    };
-    if let Some((window, _)) = eyes.ray() {
-        let runtime = ui.host().runtime();
-        let wanted = state.wants_pointer();
-        let icon = wanted.then(|| map_cursor_icon(runtime.cursor_icon()));
+    // Without a canvas nobody sees where text goes.
+    let mut shown = ui.zip(canvas);
+    let seen = eyes.ray();
+    // A drag keeps its cursor beside the view.
+    if seen.is_some() || !state.wants_pointer() || shown.is_none() {
+        let wanted = seen.filter(|_| state.wants_pointer()).zip(shown.as_ref());
+        let wanted = wanted.map(|((window, _), (ui, _))| {
+            (window, map_cursor_icon(ui.host().runtime().cursor_icon()))
+        });
         // Beside the interface the cursor belongs to the application, which gets
         // it back as it was in the beginning.
-        let icon = icon.or(asked.cursor.map(|_| SystemCursorIcon::Default));
-        if let Some(icon) = icon
-            && asked.cursor != Some((window, icon))
+        if let Some((old, _)) = asked.cursor
+            && wanted.is_none_or(|(window, _)| window != old)
         {
-            commands.entity(window).insert(CursorIcon::System(icon));
+            set_cursor(&mut commands, old, SystemCursorIcon::Default);
         }
-        asked.cursor = icon.filter(|_| wanted).map(|icon| (window, icon));
+        if let Some((window, icon)) = wanted
+            && asked.cursor != wanted
+        {
+            set_cursor(&mut commands, window, icon);
+        }
+        asked.cursor = wanted;
     }
 
-    let recipient = ui.host().runtime().text_input_state();
-    let session = recipient.as_ref().map(|(id, state)| (id, state.session));
-    let begun = ui.composing.as_ref();
-    let abandoned = begun.is_some_and(|(id, begun)| session != Some((id, *begun)));
-    let caret = recipient.map(|(_, state)| state.caret);
-    if abandoned {
-        // Turning the input method off for an update makes it forget its text.
-        ui.composing = None;
-        redraw.write(RequestRedraw);
+    let mut caret = None;
+    if let Some((ui, canvas)) = &mut shown {
+        let runtime = ui.host().runtime();
+        let recipient = runtime.text_input_state();
+        let abandoned = match (&ui.composing, &recipient) {
+            (Composition::Active(id, begun), Some((now, state))) => {
+                now != id || state.session != *begun
+            }
+            // The caret can be scrolled out of sight.
+            (Composition::Active(id, _), None) => {
+                if runtime.focused().as_ref() == Some(id) {
+                    return;
+                }
+                true
+            }
+            (Composition::Abandoned, _) => true,
+            (Composition::Idle | Composition::Resetting, _) => false,
+        };
+        if abandoned {
+            // Turning the input method off for an update makes it forget its text.
+            ui.composing = Composition::Resetting;
+            redraw.write(RequestRedraw);
+        } else if let Some((_, state)) = recipient {
+            caret = caret_place(&eyes, ui, canvas, state.caret);
+        }
     }
-    let caret = caret.filter(|_| !abandoned).and_then(|caret| {
-        let (window, seen, camera, place) = eyes.all().next()?;
-        let front = ui.front([caret.x(), caret.y(), caret.width(), caret.height()]);
-        let under = Vec2::new(caret.x(), -caret.y() - caret.height());
-        let under = canvas.transform_point(under.extend(front));
-        let view = camera.logical_viewport_rect()?;
-        let at = camera.world_to_viewport(place, under).ok();
-        Some((window, at.map_or(seen.ime_position, |at| view.min + at)))
-    });
     // Otherwise the input method belongs to the application.
     let typing = caret.map(|(window, _)| window);
     if let Some(old) = asked.typing.filter(|old| typing != Some(*old)) {
@@ -337,6 +402,28 @@ pub(crate) fn sync_window(
         set_ime(&mut commands, window, Some(at));
     }
     asked.typing = typing;
+}
+
+/// Where in which window something of the interface is.
+fn caret_place(
+    eyes: &Eyes,
+    ui: &SolidUi,
+    canvas: &GlobalTransform,
+    caret: Rect,
+) -> Option<(Entity, Vec2)> {
+    let (window, seen, camera, place) = eyes.reader()?;
+    let front = ui.front([caret.x(), caret.y(), caret.width(), caret.height()]);
+    let under = Vec2::new(caret.x(), -caret.y() - caret.height());
+    let under = canvas.transform_point(under.extend(front));
+    let at = camera.world_to_viewport(place, under).ok();
+    Some((window, at.unwrap_or(seen.ime_position)))
+}
+
+fn set_cursor(commands: &mut Commands, window: Entity, icon: SystemCursorIcon) {
+    // The window can be gone by then.
+    if let Ok(mut window) = commands.get_entity(window) {
+        window.try_insert(CursorIcon::System(icon));
+    }
 }
 
 /// Turns the input method on at a place, or off.

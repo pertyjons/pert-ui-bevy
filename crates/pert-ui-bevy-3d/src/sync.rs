@@ -4,7 +4,7 @@ use crate::{
     SolidCanvas, SolidDiagnostics, SolidError, SolidLayout, SolidStats, SolidUi, SolidWidget,
     content::Contents,
     form::{self, Corners, CutSides, Form, reaches_corner},
-    glow::{self, Glow, KeptGlow, Source},
+    glow::{self, Covered, Glow, KeptGlow, Source},
     ink::{Ink, Shade, Stores, color_image, coverage_image},
     material::{Clips, MaterialKey, Order, PictureKey, Round, SolidMaterial},
     stack::{Area, Stack, Top, edges},
@@ -62,11 +62,12 @@ mod height {
 /// Surfaces that are smaller than this one way are marks.
 const SMALL: f32 = 26.0;
 
-/// A mesh of the interface, which the pointer can hit.
+/// A mesh of the interface.
 #[derive(Clone, Copy, Component, Debug)]
 pub(crate) struct SolidPiece {
     /// The component it belongs to, or the canvas.
     pub(crate) parent: Entity,
+    pub(crate) rise: Rise,
 }
 
 /// A command among those of its component, in drawing order.
@@ -74,9 +75,11 @@ type PieceId = (Option<ComponentId>, u32);
 
 struct Piece {
     entity: Entity,
+    parent: Entity,
     mesh: Form,
     material: MaterialKey,
     at: Vec3,
+    rise: Rise,
 }
 
 struct Widget {
@@ -104,10 +107,10 @@ pub(crate) struct Shown {
     meshes: HashMap<Form, Handle<Mesh>>,
     materials: HashMap<MaterialKey, Handle<SolidMaterial>>,
     /// What vectors cover, or `None` if nothing of them shows.
-    vectors: Contents<VectorKey, VectorGeometry, Option<(Area, MaskImage)>>,
+    vectors: Contents<VectorKey, VectorGeometry, Option<Covered>>,
     /// The external textures in the scene, and the images they had.
     externals: HashMap<ExternalTextureId, Option<AssetId<Image>>>,
-    glows: Contents<[u32; 4], KeptGlow, Option<(Area, MaskImage)>>,
+    glows: Contents<[u32; 4], KeptGlow, Option<Covered>>,
     masks: Contents<u64, MaskImage, Handle<Image>>,
     images: Contents<(u64, ImageSampling), RasterImage, Handle<Image>>,
     ramps: Contents<u64, Shade, Handle<Image>>,
@@ -122,13 +125,16 @@ struct Wanted {
     material: MaterialKey,
     /// From the upper left corner of the owner, with y up.
     at: Vec3,
+    rise: Rise,
 }
 
 /// What the application decides about the look.
 #[derive(SystemParam)]
-pub(crate) struct Sources<'w> {
+pub(crate) struct Sources<'w, 's> {
     layout: Res<'w, SolidLayout>,
     textures: Option<Res<'w, PertUiExternalTextures>>,
+    /// Whether the canvas is hidden can be up to what it is in.
+    around: Query<'w, 's, (&'static Visibility, Option<&'static ChildOf>)>,
 }
 
 /// What came of an update.
@@ -154,26 +160,39 @@ pub(crate) fn sync(
     mut report: Report,
     mut entities: Entities,
 ) {
-    let Sources { layout, textures } = sources;
-    let (Some(mut ui), Some(canvas)) = (ui, canvas) else {
-        if shown.view.is_some() {
-            shown.clear(&mut entities.commands);
-            *report.stats = SolidStats {
-                updates: report.stats.updates.saturating_add(1),
-                ..SolidStats::default()
-            };
-        }
+    let Sources {
+        layout,
+        textures,
+        around,
+    } = sources;
+    let canvas = canvas.map(|canvas| *canvas);
+    if (ui.is_none() || canvas.is_none()) && shown.view.is_some() {
+        shown.clear(&mut entities.commands);
+        *report.stats = SolidStats {
+            updates: report.stats.updates.saturating_add(1),
+            ..SolidStats::default()
+        };
+    }
+    let Some(mut ui) = ui else {
         return;
     };
+    let unseen = canvas.is_none_or(|(canvas, _)| is_hidden(canvas, &around));
+    if let Err(error) = ui.set_unseen(unseen) {
+        report.diagnostics.record(&error);
+    }
     let same_ui = shown.ui.as_ref();
     let same_ui = same_ui.is_some_and(|identity| Arc::ptr_eq(identity, ui.identity()));
     if let Err(error) = ui.host_mut().tick_now() {
         report.diagnostics.record(&error);
     }
+    let Some((canvas, place)) = canvas else {
+        // Its timers still run.
+        ui.forget();
+        return;
+    };
     let Some(frame) = ui.host().latest_frame().cloned() else {
         return;
     };
-    let (canvas, place) = *canvas;
     let [_, _, width, height] = window_area(&frame);
     let across = Vec2::new(width, height).length() * place.scale().abs().max_element();
     let view = View {
@@ -244,6 +263,19 @@ pub(crate) fn sync(
     ui.stack = stack;
     let widgets = shown.widgets.iter();
     ui.entities = widgets.map(|(id, widget)| (*id, widget.entity)).collect();
+}
+
+/// Whether the application has hidden the canvas, or something that it is in.
+fn is_hidden(canvas: Entity, around: &Query<(&Visibility, Option<&ChildOf>)>) -> bool {
+    let mut next = Some(canvas);
+    while let Some((visibility, outer)) = next.and_then(|entity| around.get(entity).ok()) {
+        match visibility {
+            Visibility::Hidden => return true,
+            Visibility::Visible => return false,
+            Visibility::Inherited => next = outer.map(ChildOf::parent),
+        }
+    }
+    false
 }
 
 /// Binds external images again that have been made anew, for example with another
@@ -381,6 +413,12 @@ impl Shown {
                     (piece.mesh, piece.material) = (want.mesh, want.material);
                     stats.reshaped += 1;
                 }
+                if piece.rise != want.rise {
+                    let (parent, rise) = (piece.parent, want.rise);
+                    let mut entity = commands.entity(piece.entity);
+                    entity.insert(SolidPiece { parent, rise });
+                    piece.rise = rise;
+                }
                 if piece.at != want.at {
                     commands.entity(piece.entity).insert(place);
                     piece.at = want.at;
@@ -390,7 +428,9 @@ impl Shown {
             }
             let owner = want.owner.and_then(|owner| self.widgets.get(&owner));
             let parent = owner.map_or(canvas, |widget| widget.entity);
-            let mut entity = commands.spawn((look, place, SolidPiece { parent }, ChildOf(parent)));
+            let rise = want.rise;
+            let part = SolidPiece { parent, rise };
+            let mut entity = commands.spawn((look, place, part, ChildOf(parent)));
             if !want.material.casts_shadow() {
                 entity.insert(NotShadowCaster);
             }
@@ -399,6 +439,8 @@ impl Shown {
                 mesh: want.mesh,
                 material: want.material,
                 at: want.at,
+                rise,
+                parent,
             };
             self.pieces.insert(id, piece);
             stats.spawned += 1;
@@ -680,7 +722,7 @@ impl<'a> Builder<'a, '_> {
         }
         for clip in self.layers.iter().filter_map(|layer| layer.clip) {
             let around = inside(clip);
-            let shape = Corners::new(clip.shape(), CutSides::default());
+            let shape = Corners::new(clip.shape());
             let sizes = shape.signed(around, clip.inset().get());
             let taken = match &mut mesh {
                 Outline::Plate(own) => own.adopt(site.seen, around, sizes),
@@ -720,7 +762,7 @@ impl<'a> Builder<'a, '_> {
     ) -> Result<bool, SolidError> {
         let (at, form, rise) = match geometry {
             ShapeGeometry::Rect { shape, .. } => {
-                return self.show_box(site, Corners::new(shape, site.cut()), fill, border);
+                return self.show_box(site, Corners::new(shape), fill, border);
             }
             ShapeGeometry::InsetRect { shape, inset, .. } => {
                 let inset = inset.get();
@@ -734,7 +776,7 @@ impl<'a> Builder<'a, '_> {
                     seen: seen.values(),
                     ..site
                 };
-                let corners = Corners::new(shape, site.cut()).inset(inset);
+                let corners = Corners::new(shape).inset(inset);
                 return self.show_box(site, corners, fill, border);
             }
             ShapeGeometry::Arc(arc) => {
@@ -770,7 +812,7 @@ impl<'a> Builder<'a, '_> {
     fn show_box(
         &mut self,
         site: Site,
-        mut corners: Corners,
+        corners: Corners,
         fill: Option<RecordedPaint>,
         border: Option<Border>,
     ) -> Result<bool, SolidError> {
@@ -797,6 +839,7 @@ impl<'a> Builder<'a, '_> {
         let thickness = site.thickness();
         if let Some(ink) = &fill {
             let at = middle(site.seen);
+            let mut corners = corners.beside(site.cut());
             let clips = self.clips(site, at, Outline::Plate(&mut corners));
             let inset = edge.as_ref().map_or(0.0, |(width, _)| width * 0.5);
             let form = Form::plate(size(site.seen), corners, inset, thickness);
@@ -807,7 +850,8 @@ impl<'a> Builder<'a, '_> {
             let cut = site.cut().any();
             let area = if cut { site.whole } else { site.seen };
             let at = middle(area);
-            // A border that is cut off is open where it was.
+            // A border that is cut off is open where it was, and keeps its corners.
+            let mut corners = corners;
             let outline = if cut {
                 Outline::Whole
             } else {
@@ -880,16 +924,16 @@ impl<'a> Builder<'a, '_> {
             |known| known == vector,
             || Ok::<_, SolidError>((vector.clone(), cover(self.scene, vector, place)?)),
         )?;
-        let Some((whole, mask)) = covered else {
+        let Some(covered) = covered else {
             return Ok(true);
         };
         let site = Site {
-            whole,
-            seen: self.clipped(whole, place.clip)?,
+            whole: covered.area,
+            seen: self.clipped(covered.area, place.clip)?,
             ..site
         };
-        let place = (QuarterTurn::None, Rise::Surface);
-        self.show_mask(site, &mask, paint, MaskBlend::Linear, place)
+        let place = (covered.turn, Rise::Surface);
+        self.show_mask(site, &covered.mask, paint, covered.blend, place)
     }
 
     /// Shows a shadow with the color of a light.
@@ -927,16 +971,16 @@ impl<'a> Builder<'a, '_> {
             |known| known.is(&glow),
             || Ok::<_, SolidError>((glow.keep(), glow.cover()?)),
         )?;
-        let Some((whole, mask)) = known else {
+        let Some(glow) = known else {
             return Ok(true);
         };
         let site = Site {
-            whole,
-            seen: self.clipped(whole, clip)?,
+            whole: glow.area,
+            seen: self.clipped(glow.area, clip)?,
             ..site
         };
-        let place = (QuarterTurn::None, Rise::Glow);
-        self.show_mask(site, &mask, Paint::Solid(color), MaskBlend::Linear, place)
+        let place = (glow.turn, Rise::Glow);
+        self.show_mask(site, &glow.mask, Paint::Solid(color), glow.blend, place)
     }
 
     fn show_picture(
@@ -970,6 +1014,7 @@ impl<'a> Builder<'a, '_> {
             (at, z),
             Form::picture(size(seen), part, look.turn),
             material,
+            look.rise,
         );
         let top = match look.rise {
             Rise::Surface => z,
@@ -991,7 +1036,7 @@ impl<'a> Builder<'a, '_> {
         let ramp = self.ramp(ink)?;
         let material = MaterialKey::new(ink, ramp.as_ref(), site.opacity, place.0, clips, order);
         self.keep(material, None, ramp);
-        self.want(site, place, form, material);
+        self.want(site, place, form, material, Rise::Surface);
         Ok(())
     }
 
@@ -1022,7 +1067,14 @@ impl<'a> Builder<'a, '_> {
         built.or_insert_with(|| materials.add(key.build(picture, ramp)));
     }
 
-    fn want(&mut self, site: Site, (at, z): (Vec2, f32), mesh: Form, material: MaterialKey) {
+    fn want(
+        &mut self,
+        site: Site,
+        (at, z): (Vec2, f32),
+        mesh: Form,
+        material: MaterialKey,
+        rise: Rise,
+    ) {
         let meshes = &mut self.stores.meshes;
         let built = self.shown.meshes.entry(mesh);
         built.or_insert_with(|| meshes.add(form::build(mesh)));
@@ -1032,6 +1084,7 @@ impl<'a> Builder<'a, '_> {
             mesh,
             material,
             at: Vec3::new(at.x - x, y - at.y, z),
+            rise,
         });
     }
 }
@@ -1055,12 +1108,12 @@ struct Look {
     rise: Rise,
 }
 
-/// What a picture does to the height of what is drawn over it.
-#[derive(Clone, Copy)]
-enum Rise {
-    /// That lies on it.
+/// How solid something is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Rise {
+    /// Things lie on it, and a ray hits it.
     Surface,
-    /// That stands in the middle of it.
+    /// Things stand in the middle of it, and a ray goes through it.
     Glow,
 }
 
@@ -1099,7 +1152,7 @@ fn cover(
     scene: &DisplayList,
     vector: &VectorGeometry,
     place: VectorPlace,
-) -> Result<Option<(Area, MaskImage)>, SolidError> {
+) -> Result<Option<Covered>, SolidError> {
     let mut alone = DisplayList::new(scene.viewport(), Color::WHITE);
     let vector = alone.intern_vector(vector);
     alone.push(DrawCommand::DrawVector {

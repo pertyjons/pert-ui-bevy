@@ -29,6 +29,7 @@ An interface can be seen and used in 3D through the public API of `pert-ui`.
 | Updates | Only meshes whose form, color or place differs are touched. A static interface costs no paint, query or upload. |
 | Pointer | A ray hits a mesh, or the plane of the canvas, and is taken back to the plane of the interface. A drag goes on in the plane it began in. |
 | Mouse, keyboard, input method, cursor | From the window of a `SolidCamera`. `SolidInputState` tells the application what it may use. |
+| Hiding | While the canvas is hidden or missing, the interface counts as occluded: timers run, but it neither paints nor has focus. |
 | Waking | A thread wakes a reactive application at the deadlines of the interface. |
 
 ## 1. Exact owners (needs a change in `pert-ui`)
@@ -58,7 +59,8 @@ order-independent transparency. What is left:
 ## 3. Clipping
 
 A mesh can have two rounded clips that reach it, which no page of Farseed exceeds.
-A mesh that the shader cuts casts no shadow.
+A mesh that the shader cuts casts no shadow, and no mesh is part of Bevy's depth
+prepass, so effects that need it, such as ambient occlusion, do not see the interface.
 
 ## 4. Text
 
@@ -84,6 +86,9 @@ The scene without the interface took 4 ms. Bevy's four default shadow maps made 
 - Batch: a mesh for each form and size, and a material for each color and place in a
   gradient, prevent instancing. A unit plate that a shader stretches would let most
   of the interface be one draw.
+- An update takes 0.5 to 1.2 ms on the processor, and three quarters of it is the
+  tree query. Components are only asked what they are when they are new, are shown
+  again or have moved to another parent.
 - `Stack` compares each command with all before it. Fine for hundreds of commands,
   not for tens of thousands.
 
@@ -104,4 +109,5 @@ In order of what they would give:
 3. A key for a vector that also covers whether it is filled or drawn as a line.
    `VectorGeometry::content_key` covers the path, so hits have to be compared.
 4. The presentation layer of a component as a type. Today it is a text among the
-   inspection properties, and this crate depends on its name to raise popups.
+   inspection properties, and this crate depends on its name to raise popups. It also
+   takes the most expensive query to get.

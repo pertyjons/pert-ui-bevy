@@ -1,6 +1,10 @@
 //! From a ray in the scene to a place in the interface.
 
-use crate::{SolidCanvas, SolidError, SolidUi, SolidWidget, sync::SolidPiece};
+use crate::{
+    SolidCanvas, SolidError, SolidUi, SolidWidget,
+    sync::{Rise, SolidPiece},
+};
+use bevy_camera::visibility::InheritedVisibility;
 use bevy_ecs::{
     entity::Entity,
     hierarchy::ChildOf,
@@ -14,7 +18,9 @@ use bevy_shape::{InfinitePlane3d, Ray3d};
 use bevy_time::{Real, Time};
 use bevy_transform::components::{GlobalTransform, Transform};
 use bevy_window::RequestRedraw;
-use pert_ui::{PointerDispatch, PointerEvent, PointerKind, SemanticRole, host::HostIntegration};
+use pert_ui::{
+    Modifiers, PointerDispatch, PointerEvent, PointerKind, SemanticRole, host::HostIntegration,
+};
 use pert_ui_scene::Point;
 
 /// How far a button rises toward the pointer, in logical pixels.
@@ -57,7 +63,7 @@ pub struct SolidPointer<'w, 's> {
     pieces: Query<'w, 's, &'static SolidPiece>,
     widgets: Query<'w, 's, (&'static mut SolidWidget, &'static ChildOf)>,
     places: Query<'w, 's, &'static GlobalTransform>,
-    canvas: Query<'w, 's, Entity, With<SolidCanvas>>,
+    canvas: Query<'w, 's, (Entity, &'static InheritedVisibility), With<SolidCanvas>>,
 }
 
 impl std::fmt::Debug for SolidPointer<'_, '_> {
@@ -171,6 +177,14 @@ impl SolidPointer<'_, '_> {
         self.held().is_some()
     }
 
+    /// Says which modifiers are held, since the runtime forgets them.
+    pub(crate) fn hold(&mut self, modifiers: Modifiers) -> Result<(), SolidError> {
+        if let Some(ui) = &mut self.ui {
+            ui.host_mut().runtime_mut().native_modifiers(modifiers)?;
+        }
+        Ok(())
+    }
+
     /// Takes the keyboard from the interface after a press beside it.
     pub(crate) fn release_focus(&mut self) {
         if let Some(ui) = &mut self.ui {
@@ -201,7 +215,8 @@ impl SolidPointer<'_, '_> {
     /// The nearest mesh, as its component and the place in the space of that.
     fn strike(&mut self, ray: Ray3d) -> Option<(Entity, Vec3)> {
         let pieces = &self.pieces;
-        let filter = |entity| pieces.contains(entity);
+        let solid = |piece: &SolidPiece| piece.rise == Rise::Surface;
+        let filter = |entity| pieces.get(entity).is_ok_and(solid);
         let settings = MeshRayCastSettings::default()
             .with_filter(&filter)
             .with_visibility(RayCastVisibility::Visible);
@@ -213,7 +228,10 @@ impl SolidPointer<'_, '_> {
     /// The place on the canvas behind everything. A component without anything to
     /// see can be there, such as the frame around a view into the scene.
     fn pass(&self, ray: Ray3d) -> Option<(Entity, Vec3)> {
-        let canvas = self.canvas.single().ok()?;
+        let (canvas, visible) = self.canvas.single().ok()?;
+        if !visible.get() {
+            return None;
+        }
         let place = self.places.get(canvas).ok()?;
         let facing = place.rotation() * Vec3::Z;
         let origin = place.translation();
@@ -230,7 +248,7 @@ impl SolidPointer<'_, '_> {
     fn follow(&self, held: Held, ray: Ray3d) -> (Option<Entity>, Option<Vec3>) {
         // A component can go away while it is dragged.
         let mounted = self.widgets.contains(held.parent);
-        let canvas = || self.canvas.single().ok();
+        let canvas = || self.canvas.single().ok().map(|(canvas, _)| canvas);
         let parent = if mounted { Some(held.parent) } else { canvas() };
         let meet = |parent: Entity| {
             let place = self.places.get(parent).ok()?;

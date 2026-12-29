@@ -1,13 +1,17 @@
 use crate::{
     PertUiSolidPlugin, SolidCamera, SolidCanvas, SolidDiagnostics, SolidInputState, SolidLayout,
-    SolidPointer, SolidStats, SolidUi, SolidWidget, input::Hud, material::SolidMaterial,
-    sync::SolidPiece,
+    SolidPointer, SolidStats, SolidUi, SolidWidget,
+    form::Corners,
+    input::Hud,
+    material::SolidMaterial,
+    sync::{Rise, SolidPiece},
 };
 use bevy_app::App;
 use bevy_asset::{AssetApp, AssetEvent, AssetPlugin, Assets, Handle};
 use bevy_camera::{
-    Camera, CameraProjection, PerspectiveProjection, RenderTarget, RenderTargetInfo,
-    primitives::Aabb, visibility::VisibilityPlugin,
+    Camera, CameraProjection, PerspectiveProjection, RenderTarget, RenderTargetInfo, Viewport,
+    primitives::Aabb,
+    visibility::{Visibility, VisibilityPlugin},
 };
 use bevy_ecs::{
     hierarchy::ChildOf,
@@ -30,7 +34,7 @@ use bevy_transform::{
     TransformPlugin,
     components::{GlobalTransform, Transform},
 };
-use bevy_window::{CursorIcon, Ime, PrimaryWindow, Window};
+use bevy_window::{CursorIcon, Ime, PrimaryWindow, Window, WindowFocused};
 use pert_ui::host::HostIntegration;
 use pert_ui::{
     ApplicationError, FontData, FontSource, Gradient, InputOutcome, Parameter, ParameterHost,
@@ -645,7 +649,7 @@ fn an_input_method_composes_and_commits() {
 
 #[test]
 fn a_composition_that_lost_its_field_is_reset() {
-    let (mut app, window, _, _model) = typing();
+    let (mut app, window, text, _model) = typing();
     click(&mut app, window, "field");
     app.world_mut().write_message(Ime::Preedit {
         window,
@@ -658,7 +662,21 @@ fn a_composition_that_lost_its_field_is_reset() {
     mouse(&mut app, window, ButtonState::Pressed);
     app.update();
     assert!(!app.world().get::<Window>(window).unwrap().ime_enabled);
-    assert!(app.world().non_send::<SolidUi>().composing.is_none());
+    // What the input method had is not for the next field.
+    click(&mut app, window, "field");
+    app.world_mut().write_message(Ime::Commit {
+        window,
+        value: "に".into(),
+    });
+    app.update();
+    assert_eq!(text.get().unwrap(), "");
+    app.world_mut().write_message(Ime::Disabled { window });
+    app.world_mut().write_message(Ime::Commit {
+        window,
+        value: "日".into(),
+    });
+    app.update();
+    assert_eq!(text.get().unwrap(), "日");
 }
 
 #[test]
@@ -995,4 +1013,208 @@ fn an_ordinary_interface_over_the_window_comes_first() {
     app.insert_resource(Hud::default());
     click(&mut app, window, "add");
     assert_eq!(model.clicks.get().unwrap(), 1);
+}
+
+#[test]
+fn a_camera_can_have_a_part_of_its_window() {
+    let (mut app, window, _, model) = typing();
+    let mut cameras = app.world_mut().query::<&mut Camera>();
+    let mut camera = cameras.single_mut(app.world_mut()).unwrap();
+    camera.viewport = Some(Viewport {
+        physical_position: UVec2::new(300, 200),
+        physical_size: UVec2::new(400, 300),
+        ..Viewport::default()
+    });
+    app.update();
+    click(&mut app, window, "add");
+    assert_eq!(model.clicks.get().unwrap(), 1);
+    // The input method is told a place in that part.
+    click(&mut app, window, "field");
+    let at = app.world().get::<Window>(window).unwrap().ime_position;
+    assert!((300.0..700.0).contains(&at.x) && (200.0..500.0).contains(&at.y));
+    stats(&app);
+}
+
+#[test]
+fn a_button_of_the_application_stays_with_it() {
+    use ButtonState::{Pressed, Released};
+    let (mut app, window, _, model) = typing();
+    let beside = |app: &mut App| {
+        let mut place = app.world_mut().get_mut::<Window>(window).unwrap();
+        place.set_cursor_position(Some(Vec2::new(2.0, 2.0)));
+        mouse(app, window, Pressed);
+        app.update();
+    };
+    beside(&mut app);
+    aim(&mut app, window, "add");
+    app.update();
+    // Another button pressed meanwhile is part of the same drag.
+    for state in [Pressed, Released] {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Right,
+            state,
+            window,
+        });
+        app.update();
+        assert!(!input_state(&app).wants_pointer());
+    }
+    mouse(&mut app, window, Released);
+    app.update();
+    // The application still has to see this release.
+    assert!(!input_state(&app).wants_pointer());
+    app.update();
+    assert!(input_state(&app).wants_pointer());
+    // A window without focus may never report the release.
+    beside(&mut app);
+    aim(&mut app, window, "add");
+    for focused in [false, true] {
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = focused;
+        app.update();
+    }
+    assert!(input_state(&app).wants_pointer());
+    assert_eq!(model.clicks.get().unwrap(), 0);
+}
+
+#[test]
+fn a_window_that_gets_focus_back_types_where_it_did() {
+    let (mut app, window, text, _model) = typing();
+    click(&mut app, window, "field");
+    let focus = |app: &mut App, focused| {
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = focused;
+        app.world_mut()
+            .write_message(WindowFocused { window, focused });
+    };
+    focus(&mut app, false);
+    app.update();
+    assert!(!input_state(&app).wants_keyboard());
+    // Already the first key counts.
+    focus(&mut app, true);
+    let letter = Key::Character("a".into());
+    key(
+        &mut app,
+        window,
+        BevyKey::KeyA,
+        letter,
+        ButtonState::Pressed,
+    );
+    app.update();
+    assert_eq!(text.get().unwrap(), "a");
+    assert!(input_state(&app).text_input_active());
+}
+
+#[test]
+fn a_hidden_canvas_is_out_of_reach() {
+    let (mut app, window, text, model) = typing();
+    click(&mut app, window, "field");
+    let world = app.world_mut();
+    let mut canvases = world.query_filtered::<Entity, With<SolidCanvas>>();
+    let canvas = canvases.single(world).unwrap();
+    let outer = world.spawn(Visibility::Hidden).id();
+    let place = *world.get::<Transform>(canvas).unwrap();
+    world.entity_mut(outer).insert(Transform::default());
+    world.entity_mut(canvas).insert((ChildOf(outer), place));
+    app.update();
+    app.update();
+    let window_state = app.world().get::<Window>(window).unwrap();
+    assert!(!window_state.ime_enabled);
+    let letter = Key::Character("a".into());
+    key(
+        &mut app,
+        window,
+        BevyKey::KeyA,
+        letter,
+        ButtonState::Pressed,
+    );
+    click(&mut app, window, "add");
+    assert_eq!(model.clicks.get().unwrap(), 0);
+    assert_eq!(text.get().unwrap(), "");
+    let state = input_state(&app);
+    assert!(!state.wants_pointer() && !state.wants_keyboard());
+    app.world_mut()
+        .entity_mut(outer)
+        .insert(Visibility::Visible);
+    app.update();
+    click(&mut app, window, "add");
+    assert_eq!(model.clicks.get().unwrap(), 1);
+}
+
+#[test]
+fn an_interface_that_goes_away_gives_the_window_back() {
+    let (mut app, window, _, _model) = typing();
+    click(&mut app, window, "field");
+    assert!(app.world().get::<Window>(window).unwrap().ime_enabled);
+    let ui = app.world_mut().remove_non_send::<SolidUi>().unwrap();
+    app.update();
+    assert!(!app.world().get::<Window>(window).unwrap().ime_enabled);
+    let default = CursorIcon::System(bevy_window::SystemCursorIcon::Default);
+    assert_eq!(app.world().get::<CursorIcon>(window), Some(&default));
+    // Without a canvas there are no entities to ask for.
+    let field = ui.host().runtime().focused().unwrap();
+    app.insert_non_send(ui);
+    app.update();
+    let entity = |app: &App| app.world().non_send::<SolidUi>().entity(&field);
+    assert!(entity(&app).is_some());
+    app.world_mut().spawn(SolidCanvas);
+    app.update();
+    assert_eq!(entity(&app), None);
+}
+
+#[test]
+fn a_clip_is_only_left_to_corners_that_can_do_it() {
+    use pert_ui::Shape;
+    let square = || Corners::new(Shape::default());
+    let around = [0.0, 0.0, 100.0, 100.0];
+    let round = [24.0; 4];
+    assert!(square().adopt(around, around, round));
+    // A low bar has no room for the corners.
+    assert!(!square().adopt([0.0, 0.0, 100.0, 12.0], around, round));
+    // A round corner reaches outside a cut one of the same size.
+    let mut own = Corners::new(Shape::rounded(Length::from_u16(10)));
+    assert!(!own.adopt(around, around, [-10.0; 4]));
+    let mut own = Corners::new(Shape::rounded(Length::from_u16(20)));
+    assert!(own.adopt(around, around, [-10.0; 4]));
+}
+
+/// A line that glows, whose shadow is not a box.
+struct Lamp;
+
+impl Component for Lamp {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        let light = p.color(ColorRole::Primary);
+        let points = [(40.0, 40.0), (60.0, 60.0), (80.0, 40.0)];
+        let points = points.map(|(x, y)| Point::new(x, y));
+        let line = pert_ui::Path::polyline(points.into_iter().collect::<Result<Vec<_>, _>>()?)?;
+        let style = StrokeStyle::new(Length::from_u16(4));
+        let blur = pert_ui::Shadow::new(Length::from_u16(12));
+        p.shadow_path(&line, pert_ui::VectorStyle::Stroke(style), blur, light)?;
+        p.stroke_path(&line, style, light)
+    }
+}
+
+#[test]
+fn a_blurred_line_fades_as_it_does_in_pert_ui() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    host.mount_tree(Element::new("lamp", Lamp)).unwrap();
+    let mut app = show(host);
+    assert_eq!(stats(&app).unsupported(), 0);
+    let mut looks = app
+        .world_mut()
+        .query::<(&SolidPiece, &MeshMaterial3d<SolidMaterial>)>();
+    let materials = app.world().resource::<Assets<SolidMaterial>>();
+    let looks = looks.iter(app.world());
+    let mut looks: Vec<_> = looks
+        .map(|(piece, look)| (piece.rise == Rise::Glow, materials.get(look).unwrap()))
+        .collect();
+    looks.sort_by_key(|(glow, _)| *glow);
+    let [(false, line), (true, glow)] = looks[..] else {
+        panic!("a line and its glow");
+    };
+    // Its mask holds the square root of the coverage.
+    assert_eq!(glow.contrast(), -1.0);
+    assert!(line.contrast() >= 0.0);
 }
