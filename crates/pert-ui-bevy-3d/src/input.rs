@@ -160,6 +160,11 @@ impl Eyes<'_, '_> {
         rays.max_by_key(|(order, _)| *order).map(|(_, seen)| seen)
     }
 
+    pub(crate) fn is_focused(&self, window: Entity) -> bool {
+        let window = self.windows.get(window);
+        window.is_ok_and(|(_, window)| window.focused)
+    }
+
     /// Whether one of the windows has the keyboard.
     pub(crate) fn has_focus(&self) -> bool {
         self.all().any(|(_, window, ..)| window.focused)
@@ -207,8 +212,10 @@ pub(crate) struct MouseMemory {
     updates: u64,
     /// Updates left until new meshes can be hit.
     fresh: u8,
-    /// Buttons that were pressed beside the interface.
-    outside: Vec<PointerButton>,
+    /// Buttons that were pressed beside the interface, and in which window.
+    outside: Vec<(PointerButton, Entity)>,
+    /// Whether a window lost focus in this update.
+    lost: bool,
     /// Whether there were any in this update, so that the release of the last one
     /// also belongs to the application.
     was_outside: bool,
@@ -218,8 +225,8 @@ pub(crate) struct MouseMemory {
 
 impl MouseMemory {
     /// Leaves a button to the application.
-    fn give_away(&mut self, button: PointerButton, pointer: &mut SolidPointer) {
-        self.outside.push(button);
+    fn give_away(&mut self, button: PointerButton, window: Entity, pointer: &mut SolidPointer) {
+        self.outside.push((button, window));
         self.was_outside = true;
         pointer.release_focus();
     }
@@ -227,7 +234,7 @@ impl MouseMemory {
     /// Whether `button` was the application's until now.
     fn take_back(&mut self, button: PointerButton) -> bool {
         let before = self.outside.len();
-        self.outside.retain(|held| *held != button);
+        self.outside.retain(|(held, _)| *held != button);
         self.outside.len() < before
     }
 }
@@ -261,6 +268,11 @@ pub(crate) fn point(
         mouse.clear();
         memory.outside.clear();
     }
+    if memory.lost {
+        // Also of what was pressed just before.
+        let focused = |(_, window): &(PointerButton, Entity)| eyes.is_focused(*window);
+        memory.outside.retain(focused);
+    }
     let wants_pointer = pointer.is_held() || (memory.inside && !memory.was_outside);
     let next = SolidInputState {
         wants_pointer,
@@ -277,11 +289,9 @@ fn follow(
 ) -> Result<(), SolidError> {
     let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
     let lost = mouse.focus.read();
-    if lost
-        .filter(|event| ours(event.window) && !event.focused)
-        .count()
-        > 0
-    {
+    let lost = lost.filter(|event| ours(event.window) && !event.focused);
+    memory.lost = lost.count() > 0;
+    if memory.lost {
         // Their releases may never arrive.
         memory.outside.clear();
     }
@@ -314,7 +324,7 @@ fn follow(
             let button = pointer_button(event.button);
             memory.take_back(button);
             if event.state == ButtonState::Pressed {
-                memory.give_away(button, pointer);
+                memory.give_away(button, event.window, pointer);
             }
         }
         memory.inside = false;
@@ -334,8 +344,8 @@ fn follow(
             ButtonState::Pressed => {
                 // While the application holds a button it gets the others too.
                 let away = !memory.outside.is_empty() || !here(event.window);
-                if away || !press(pointer, ray, button)? {
-                    memory.give_away(button, pointer);
+                if away || !claims(pointer, ray, PointerKind::Press(button))? {
+                    memory.give_away(button, event.window, pointer);
                 }
             }
             ButtonState::Released if was_away => {}
@@ -378,21 +388,6 @@ pub(crate) fn claims(
 ) -> Result<bool, SolidError> {
     let dispatch = pointer.dispatch(ray, kind)?;
     Ok(dispatch.is_some_and(|dispatch| dispatch.claimed_by_ui))
-}
-
-/// Presses a button and returns whether the interface took it.
-pub(crate) fn press(
-    pointer: &mut SolidPointer,
-    ray: Ray3d,
-    button: PointerButton,
-) -> Result<bool, SolidError> {
-    let taken = claims(pointer, ray, PointerKind::Press(button))?;
-    if !taken {
-        // The runtime also counts buttons that nothing took, and the release
-        // belongs to the application.
-        claims(pointer, ray, PointerKind::Release(button))?;
-    }
-    Ok(taken)
 }
 
 const fn pointer_button(button: MouseButton) -> PointerButton {

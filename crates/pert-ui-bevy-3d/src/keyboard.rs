@@ -101,8 +101,13 @@ pub(crate) fn focus(
     }
     if ui.focused {
         // Another window of the interface has it now, or the same one again.
-        ui.composing = Composition::Idle;
+        if matches!(ui.composing, Composition::Active(..)) {
+            ui.composing = Composition::Abandoned;
+        }
         ui.host_mut().set_focused(false);
+    }
+    if held.lost {
+        held.down.clear();
     }
     ui.focused = true;
     ui.host_mut().set_focused(true);
@@ -156,7 +161,11 @@ fn forward(
 ) -> Result<(), SolidError> {
     let unseen = ui.is_unseen();
     // Nobody can see what a hidden interface would do with a key.
-    let covered = |window: Entity| unseen || (typed.hud.wants_keyboard && eyes.is_primary(window));
+    let covered = |window: Entity| {
+        // What a window got before another one took over is not for that one.
+        let late = eyes.has_focus() && !eyes.is_focused(window);
+        unseen || late || (typed.hud.wants_keyboard && eyes.is_primary(window))
+    };
     let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
     if !typed.keys.is_empty() || !typed.ime.is_empty() {
         // Keeps the clock right for keys that are held or pressed twice.

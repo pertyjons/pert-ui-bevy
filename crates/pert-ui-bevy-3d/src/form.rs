@@ -112,6 +112,9 @@ impl Turn {
         if size.abs() > most {
             return false;
         }
+        if Step::new(size.abs()) == Step::new(0.0) {
+            return true;
+        }
         let clip = if size > 0.0 {
             Self::Round(Step::new(size))
         } else {
@@ -136,7 +139,7 @@ impl Turn {
 impl Corners {
     /// Takes over the corners of a clip, with `sizes` as [`Self::signed`] gives
     /// them, where `area` ends in them. Returns `false` if that is not enough to
-    /// keep it inside.
+    /// keep it inside, and then changes nothing.
     pub(crate) fn adopt(&mut self, area: Area, around: Area, sizes: [f32; 4]) -> bool {
         /// As far as a border can be from the clip inside it.
         const NEAR: f32 = 1.1;
@@ -148,7 +151,7 @@ impl Corners {
             Vec2::new(1.0, -1.0),
         ];
         let most = area[2].min(area[3]) / 2.0;
-        let mut enough = true;
+        let mut taken = *self;
         let ends = corners_of(area).into_iter().zip(corners_of(around));
         for (i, (corner, outer)) in ends.enumerate() {
             let size = sizes[i];
@@ -162,15 +165,20 @@ impl Corners {
             }
             let inward = (corner - outer) * INWARD[i];
             // With the same distance both ways, a corner around the same middle fits.
-            let near = inward.abs().max_element() < NEAR && (inward.x - inward.y).abs() < EVEN;
+            let near = inward.min_element() > -EVEN
+                && inward.max_element() < NEAR
+                && (inward.x - inward.y).abs() < EVEN;
             let size = if size > 0.0 {
                 (size - inward.x).max(0.0)
             } else {
                 (size + inward.x * 2.0).min(0.0)
             };
-            enough &= near && self.0[i].cover(size, most);
+            if !near || !taken.0[i].cover(size, most) {
+                return false;
+            }
         }
-        enough
+        *self = taken;
+        true
     }
 
     /// Sizes of the corners when a border of `inset` around them is taken away,

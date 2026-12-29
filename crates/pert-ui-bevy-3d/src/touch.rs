@@ -2,7 +2,7 @@
 
 use crate::{
     SolidDiagnostics, SolidError, SolidPointer,
-    input::{Eyes, Hud, claims, press},
+    input::{Eyes, Hud, claims},
 };
 use bevy_ecs::{
     entity::Entity,
@@ -22,6 +22,17 @@ pub(crate) struct Finger {
     down: Option<Down>,
     /// Whose the finger was in this update, if there was one.
     pub(crate) owner: Option<Owner>,
+}
+
+impl Finger {
+    /// Forgets it without a click.
+    fn lift(&mut self, pointer: &mut SolidPointer) -> Result<(), SolidError> {
+        self.owner = None;
+        match self.down.take().map(|down| down.owner) {
+            Some(Owner::Interface(_)) => pointer.leave(),
+            Some(Owner::Application) | None => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +85,17 @@ fn follow(
     hud: Hud,
 ) -> Result<(), SolidError> {
     let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
+    // Its window or camera can go away while it is down, and a window without focus
+    // may never report the end.
+    let lost: Vec<Entity> = focus
+        .read()
+        .filter(|event| !event.focused)
+        .map(|event| event.window)
+        .collect();
+    let gone = |down: &Down| !ours(down.window) || lost.contains(&down.window);
+    if finger.down.as_ref().is_some_and(gone) {
+        finger.lift(pointer)?;
+    }
     for event in touches.read().filter(|event| ours(event.window)) {
         let same = |down: &Down| (down.window, down.id) == (event.window, event.id);
         if finger.down.is_some_and(|down| !same(&down)) {
@@ -122,19 +144,10 @@ fn follow(
             TouchPhase::Ended | TouchPhase::Canceled => None,
         };
     }
-    // Its window or camera can go away while it is down, and a window without focus
-    // may never report the end.
-    let lost: Vec<Entity> = focus
-        .read()
-        .filter(|event| !event.focused)
-        .map(|event| event.window)
-        .collect();
-    let gone = |down: &Down| !ours(down.window) || lost.contains(&down.window);
-    if let Some(down) = finger.down.filter(gone) {
-        finger.down = None;
-        if matches!(down.owner, Owner::Interface(_)) {
-            pointer.leave()?;
-        }
+    // The same for one that came just before.
+    let late = |down: &Down| lost.contains(&down.window) && !eyes.is_focused(down.window);
+    if finger.down.as_ref().is_some_and(late) {
+        finger.lift(pointer)?;
     }
     Ok(())
 }
@@ -142,8 +155,10 @@ fn follow(
 /// Returns whether the interface took it. A finger that it did not take is gone
 /// again, since it hovers over nothing.
 fn land(pointer: &mut SolidPointer, ray: Ray3d) -> Result<bool, SolidError> {
+    // The mouse lets go of what it holds.
+    pointer.leave()?;
     claims(pointer, ray, PointerKind::Move)?;
-    let taken = press(pointer, ray, PointerButton::Primary)?;
+    let taken = claims(pointer, ray, PointerKind::Press(PointerButton::Primary))?;
     if !taken {
         pointer.leave()?;
     }

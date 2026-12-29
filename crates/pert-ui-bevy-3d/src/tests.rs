@@ -1197,6 +1197,14 @@ fn a_clip_is_only_left_to_corners_that_can_do_it() {
     let mut own = square();
     assert!(own.adopt([1.0, 1.0, 98.0, 98.0], around, [1.0; 4]));
     assert_eq!(own, square());
+    // What a cut leaves of a corner can be nothing.
+    let mut own = square();
+    assert!(own.adopt([1.0, 1.0, 98.0, 98.0], around, [-1.5; 4]));
+    assert_eq!(own, square());
+    // One corner that fits is no reason to change it when another does not.
+    let mut own = square();
+    assert!(!own.adopt([0.0, 0.0, 99.0, 100.0], around, round));
+    assert_eq!(own, square());
 }
 
 /// A line that glows, whose shadow is not a box.
@@ -1474,4 +1482,64 @@ fn a_ray_goes_through_what_a_clip_hides() {
         assert!(piece.shows(Vec3::new(50.0, -50.0, 1.0)));
     }
     assert_eq!(larger, 1, "the mesh of the border reaches outside the clip");
+}
+
+#[test]
+fn what_happens_with_a_loss_of_focus_is_forgotten() {
+    let (mut app, window, text, model) = typing();
+    let focus = |app: &mut App, focused| {
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = focused;
+        app.world_mut()
+            .write_message(WindowFocused { window, focused });
+    };
+    // A press beside the interface that opens another window is never released.
+    let mut place = app.world_mut().get_mut::<Window>(window).unwrap();
+    place.set_cursor_position(Some(Vec2::new(2.0, 2.0)));
+    app.world_mut().write_message(MouseButtonInput {
+        button: MouseButton::Right,
+        state: ButtonState::Pressed,
+        window,
+    });
+    focus(&mut app, false);
+    app.update();
+    focus(&mut app, true);
+    click(&mut app, window, "add");
+    assert_eq!(model.clicks.get().unwrap(), 1);
+    // Text that was composed before is not for the field that is clicked now.
+    click(&mut app, window, "field");
+    app.world_mut().write_message(Ime::Preedit {
+        window,
+        value: "に".into(),
+        cursor: None,
+    });
+    app.update();
+    focus(&mut app, false);
+    focus(&mut app, true);
+    app.world_mut().write_message(Ime::Commit {
+        window,
+        value: "に".into(),
+    });
+    app.update();
+    assert_eq!(text.get().unwrap(), "");
+}
+
+#[test]
+fn another_pointer_need_not_release_what_nothing_took() {
+    let (mut app, _, _, _model) = typing();
+    let captured = |app: &App| {
+        let ui = app.world().non_send::<SolidUi>();
+        ui.host().runtime().interaction_state().pointer_captured
+    };
+    let world = app.world_mut();
+    let mut canvases = world.query_filtered::<&GlobalTransform, With<SolidCanvas>>();
+    let gap = canvases.single(world).unwrap();
+    let gap = gap.transform_point(Vec3::new(396.0, -296.0, 0.0));
+    let ray = Ray3d::new(gap + Vec3::Z, Dir3::NEG_Z);
+    let send = move |mut pointer: SolidPointer| pointer.dispatch(ray, PRESS);
+    let sent = world.run_system_once(send).unwrap().unwrap();
+    assert!(!sent.unwrap().claimed_by_ui);
+    assert!(!captured(&app));
+    let on_button = Vec3::new(20.0, -10.0, 12.0);
+    let over = point(&mut app, "add", on_button, PointerKind::Move);
+    assert!(over.unwrap().claimed_by_ui);
 }

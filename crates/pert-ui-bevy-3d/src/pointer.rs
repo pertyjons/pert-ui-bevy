@@ -78,7 +78,8 @@ impl SolidPointer<'_, '_> {
     /// Returns `None` if it goes beside the interface. The event is for the rest of
     /// the scene then, and also when [`PointerDispatch::claimed_by_ui`] is `false`,
     /// as in the gaps between panels whose parents have
-    /// [`pert_ui::Element::with_pass_through`]. The interface does not know what
+    /// [`pert_ui::Element::with_pass_through`]. A press like that needs no release
+    /// here. The interface does not know what
     /// else is in the way of the ray. While the interface holds a button it gets every event.
     ///
     /// Meshes can be hit from the first frame after they are shown.
@@ -135,6 +136,14 @@ impl SolidPointer<'_, '_> {
         let event = PointerEvent::new(at, kind);
         let outcome = ui.host_mut().runtime_mut().dispatch_pointer(event)?;
         (ui.pointing.at, ui.pointing.inside) = (at, true);
+        if let PointerKind::Press(button) = kind
+            && !outcome.claimed_by_ui
+        {
+            // The runtime also counts buttons that nothing took, and this release
+            // belongs to the rest of the scene.
+            let release = PointerEvent::new(at, PointerKind::Release(button));
+            ui.host_mut().runtime_mut().dispatch_pointer(release)?;
+        }
         if let (PointerKind::Press(_), None, Some(local), Some(parent)) =
             (kind, before, local, parent)
         {
