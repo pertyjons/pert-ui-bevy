@@ -21,6 +21,7 @@ mod planet;
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     input::mouse::AccumulatedMouseMotion,
+    light::CascadeShadowConfigBuilder,
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
     time::Real,
@@ -134,6 +135,14 @@ fn spawn(mut commands: Commands) {
             shadow_maps_enabled: true,
             ..default()
         },
+        // One map over the interface is sharper than Bevy's four for a landscape,
+        // and takes half as long.
+        CascadeShadowConfigBuilder {
+            num_cascades: 1,
+            maximum_distance: 32.0,
+            ..default()
+        }
+        .build(),
         Transform::from_xyz(-4.0, 6.0, 9.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     let orbit = Orbit::default();

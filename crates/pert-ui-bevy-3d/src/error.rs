@@ -12,12 +12,15 @@ pub enum SolidError {
     /// The runtime refused an event.
     #[error(transparent)]
     Runtime(#[from] pert_ui::RuntimeError),
-    /// A vector path could not be covered.
+    /// A vector path or a glow could not be covered.
     #[error(transparent)]
     Scene(#[from] pert_ui_scene::SceneError),
     /// An input method sent text that does not fit together.
     #[error(transparent)]
     Text(#[from] pert_ui::TextEditError),
+    /// A glow could not be blurred.
+    #[error(transparent)]
+    Glow(#[from] pert_ui_scene::ShapePrepareError),
     /// A gradient could not be mixed.
     #[error(transparent)]
     Gradient(#[from] pert_ui_scene::GradientError),

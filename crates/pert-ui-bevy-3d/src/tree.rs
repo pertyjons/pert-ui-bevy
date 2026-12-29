@@ -5,7 +5,7 @@ use bevy_platform::collections::HashMap;
 use pert_ui::{
     ComponentInspection, Detail, InspectValue, InspectionQuery, Runtime, Selector, SemanticRole,
 };
-use pert_ui_scene::{DisplayList, DrawCommand, Rect, ShadowCaster, ShapeGeometry};
+use pert_ui_scene::{DisplayList, DrawCommand, Point, Rect, ShadowCaster, ShapeGeometry, VectorId};
 
 /// One incarnation of a component. Never reused for another.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -162,6 +162,15 @@ fn surrounds(outer: &Area, inner: &Area) -> bool {
 /// The box around what `command` draws before it is clipped, and its clip.
 /// `None` for layers, and for commands that this crate does not know.
 pub(crate) fn extent(scene: &DisplayList, command: &DrawCommand) -> Option<(Area, Option<Rect>)> {
+    let vector_area = |vector: VectorId, origin: Point, scale: f32| {
+        let bounds = scene.vector(vector)?.path().bounds();
+        Some([
+            origin.x() + bounds.x() * scale,
+            origin.y() + bounds.y() * scale,
+            bounds.width() * scale,
+            bounds.height() * scale,
+        ])
+    };
     Some(match *command {
         DrawCommand::DrawVector {
             vector,
@@ -169,26 +178,27 @@ pub(crate) fn extent(scene: &DisplayList, command: &DrawCommand) -> Option<(Area
             scale,
             clip,
             ..
-        } => {
-            let bounds = scene.vector(vector)?.path().bounds();
-            let area = [
-                origin.x() + bounds.x() * scale,
-                origin.y() + bounds.y() * scale,
-                bounds.width() * scale,
-                bounds.height() * scale,
-            ];
-            (area, clip)
-        }
+        } => (vector_area(vector, origin, scale)?, clip),
         DrawCommand::FillRect { rect, .. } => (rect.values(), None),
         DrawCommand::DrawMask { rect, clip, .. }
         | DrawCommand::DrawImage { rect, clip, .. }
         | DrawCommand::DrawExternalTexture { rect, clip, .. } => (rect.values(), clip),
         DrawCommand::DrawShape { geometry, clip, .. } => (shape_extent(geometry)?, clip),
-        DrawCommand::DrawShadow {
-            caster: ShadowCaster::Shape { rect, .. } | ShadowCaster::InnerShape { rect, .. },
-            clip,
-            ..
-        } => (rect.values(), clip),
+        DrawCommand::DrawShadow { caster, clip, .. } => {
+            let area = match caster {
+                ShadowCaster::Shape { rect, .. }
+                | ShadowCaster::InnerShape { rect, .. }
+                | ShadowCaster::Mask { rect, .. } => rect.values(),
+                ShadowCaster::Vector {
+                    vector,
+                    origin,
+                    scale,
+                    ..
+                } => vector_area(vector, origin, scale)?,
+                _ => return None,
+            };
+            (area, clip)
+        }
         _ => return None,
     })
 }

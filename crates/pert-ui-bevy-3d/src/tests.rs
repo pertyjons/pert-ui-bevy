@@ -3,13 +3,14 @@ use crate::{
     SolidPointer, SolidStats, SolidUi, SolidWidget, material::SolidMaterial, sync::SolidPiece,
 };
 use bevy_app::App;
-use bevy_asset::{AssetApp, AssetPlugin, Assets};
+use bevy_asset::{AssetApp, AssetEvent, AssetPlugin, Assets, Handle};
 use bevy_camera::{
     Camera, CameraProjection, PerspectiveProjection, RenderTarget, RenderTargetInfo,
-    visibility::VisibilityPlugin,
+    primitives::Aabb, visibility::VisibilityPlugin,
 };
 use bevy_ecs::{
     hierarchy::ChildOf,
+    message::Messages,
     name::Name,
     prelude::{Entity, With},
     system::RunSystemOnce,
@@ -40,7 +41,7 @@ use pert_ui::{
     },
     prelude::{Align, Button, Column, Container, Element, IntoElement, Label, Signal},
 };
-use pert_ui_bevy::PertUiHost;
+use pert_ui_bevy::{PertUiExternalTextures, PertUiHost, TextureUpdate};
 
 const PRESS: PointerKind = PointerKind::Press(PointerButton::Primary);
 const RELEASE: PointerKind = PointerKind::Release(PointerButton::Primary);
@@ -851,4 +852,110 @@ fn a_component_without_anything_to_see_gets_the_pointer() {
     let hit = point(&mut app, "bare", Vec3::new(50.0, -50.0, 0.0), PRESS);
     assert!(hit.unwrap().claimed_by_ui);
     assert_eq!(presses.get().unwrap(), 1);
+}
+
+/// A box with a dark shadow and a bright one.
+struct Glowing;
+
+impl Component for Glowing {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        let light = p.color(ColorRole::Primary);
+        let dark = pert_ui::Color::from_linear(0.0, 0.0, 0.0, 0.5)?;
+        let area = Rect::new(40.0, 40.0, 20.0, 20.0)?;
+        let blur = pert_ui::Shadow::new(Length::from_u16(12));
+        let shape = pert_ui::Shape::default();
+        p.shadow_shape(area, shape, blur, dark);
+        p.shadow_shape(area, shape, blur, light);
+        p.fill_rect(area, light);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_light_shadow_glows_around_what_casts_it() {
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    host.mount_tree(Element::new("glowing", Glowing)).unwrap();
+    let mut app = show(host);
+    assert_eq!(stats(&app).unsupported(), 0);
+    let [plate, glow] = heights(&mut app, "glowing")[..] else {
+        panic!("the dark shadow is left to the lights");
+    };
+    // The box stands in its glow, not on it.
+    assert!(plate < glow && glow < plate + 1.0);
+    let mut bounds = app.world_mut().query::<&Aabb>();
+    let widths = bounds.iter(app.world());
+    let widths = widths.map(|bounds| bounds.half_extents.x * 2.0);
+    assert!(widths.fold(0.0, f32::max) > 40.0);
+}
+
+/// A picture that the application owns.
+struct Screen(pert_ui::ExternalTextureId);
+
+impl Component for Screen {
+    fn update(&mut self, _: &mut UpdateContext) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn paint(&self, p: &mut Painter) -> Result<(), DrawError> {
+        let area = Rect::new(0.0, 0.0, 80.0, 60.0)?;
+        p.draw_external_texture(self.0, area, pert_ui::ExternalTextureOptions::new());
+        Ok(())
+    }
+}
+
+#[test]
+fn an_external_texture_follows_its_image() {
+    let mut textures = PertUiExternalTextures::default();
+    let mut host = PertUiHost::new(FontSource::none());
+    host.sync_viewport(200, 100, 1.0).unwrap();
+    let id = textures
+        .register(Handle::default(), TextureUpdate::default())
+        .unwrap();
+    host.mount_tree(Element::new("screen", Screen(id))).unwrap();
+    let mut app = show(host);
+    // Nobody has the texture yet.
+    assert_eq!((stats(&app).pieces(), stats(&app).unsupported()), (0, 1));
+    let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+    let (first, second) = (images.add(Image::default()), images.add(Image::default()));
+    textures.replace(id, first.clone()).unwrap();
+    app.insert_resource(textures);
+    app.update();
+    assert_eq!((stats(&app).pieces(), stats(&app).unsupported()), (1, 0));
+    let shown = |app: &mut App| {
+        let mut looks = app.world_mut().query::<&MeshMaterial3d<SolidMaterial>>();
+        let look = looks.single(app.world()).unwrap();
+        let materials = app.world().resource::<Assets<SolidMaterial>>();
+        materials.get(look).unwrap().picture.clone()
+    };
+    assert_eq!(shown(&mut app), Some(first));
+    // New pixels cost nothing here.
+    let before = stats(&app);
+    let mut textures = app.world_mut().resource_mut::<PertUiExternalTextures>();
+    textures.mark_dirty(id).unwrap();
+    app.update();
+    assert_eq!(stats(&app), before);
+    let mut textures = app.world_mut().resource_mut::<PertUiExternalTextures>();
+    textures.replace(id, second.clone()).unwrap();
+    app.update();
+    assert_eq!(shown(&mut app), Some(second.clone()));
+    // An image that is made anew has to be bound again.
+    app.update();
+    let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+    images.insert(&second, Image::default()).unwrap();
+    app.world_mut()
+        .resource_mut::<Messages<AssetEvent<SolidMaterial>>>()
+        .clear();
+    app.update();
+    app.update();
+    let changes = app
+        .world()
+        .resource::<Messages<AssetEvent<SolidMaterial>>>();
+    let mut cursor = changes.get_cursor();
+    let modified = |event: &AssetEvent<_>| matches!(event, AssetEvent::Modified { .. });
+    assert!(cursor.read(changes).any(modified));
 }

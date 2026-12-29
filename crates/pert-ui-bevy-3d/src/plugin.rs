@@ -5,13 +5,14 @@ use crate::{
     pointer, sync,
 };
 use bevy_app::{App, AppExit, Last, OnAppExitSystems, Plugin, PostUpdate, PreUpdate};
-use bevy_asset::AssetEventSystems;
+use bevy_asset::{AssetEvent, AssetEventSystems};
 use bevy_camera::visibility::VisibilitySystems;
 use bevy_ecs::{
     message::MessageReader,
     schedule::{IntoScheduleConfigs, SystemSet},
     system::{NonSendMut, ResMut},
 };
+use bevy_image::Image;
 use bevy_input::{
     InputSystems,
     keyboard::KeyboardInput,
@@ -59,6 +60,7 @@ impl Plugin for PertUiSolidPlugin {
             .init_resource::<sync::Shown>()
             // Headless apps lack the plugins that register these.
             .add_message::<RequestRedraw>()
+            .add_message::<AssetEvent<Image>>()
             .add_message::<MouseButtonInput>()
             .add_message::<MouseWheel>()
             .add_message::<KeyboardInput>()
@@ -83,7 +85,9 @@ impl Plugin for PertUiSolidPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    sync::sync.in_set(SolidSystems::Sync),
+                    (sync::follow_images, sync::sync)
+                        .chain()
+                        .in_set(SolidSystems::Sync),
                     (pointer::lift, input::sync_window).in_set(SolidSystems::Move),
                 ),
             );

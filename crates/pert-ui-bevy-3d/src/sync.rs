@@ -4,18 +4,20 @@ use crate::{
     SolidCanvas, SolidDiagnostics, SolidError, SolidLayout, SolidStats, SolidUi, SolidWidget,
     content::Contents,
     form::{self, Corners, CutSides, Form, reaches_corner},
+    glow::{self, Glow, KeptGlow, Source},
     ink::{Ink, Shade, Stores, color_image, coverage_image},
     material::{Clips, MaterialKey, Order, PictureKey, Round, SolidMaterial},
     stack::{Area, Stack, Top, edges},
     tree::{ComponentId, Node, Tree, extent},
 };
-use bevy_asset::Handle;
+use bevy_asset::{AssetEvent, AssetId, Assets, Handle};
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::DetectChanges,
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
+    message::MessageReader,
     name::Name,
     query::With,
     resource::Resource,
@@ -31,9 +33,9 @@ use bevy_transform::components::{GlobalTransform, Transform};
 use pert_ui::SemanticRole;
 use pert_ui_bevy::{FrameRevision, PertUiExternalTextures, PertUiFrame};
 use pert_ui_scene::{
-    Border, Color, DisplayList, DrawCommand, ImageSampling, LayerClip, MaskBlend, MaskImage, Paint,
-    QuarterTurn, RasterImage, RecordedPaint, Rect, ShapeGeometry, VectorGeometry, VectorId,
-    VectorRasterizer,
+    Border, Color, DisplayList, DrawCommand, ExternalTextureId, ImageSampling, LayerClip,
+    MaskBlend, MaskImage, Paint, QuarterTurn, RasterImage, RecordedPaint, Rect, ShadowCaster,
+    ShapeGeometry, VectorGeometry, VectorId,
 };
 
 use std::sync::Arc;
@@ -103,6 +105,9 @@ pub(crate) struct Shown {
     materials: HashMap<MaterialKey, Handle<SolidMaterial>>,
     /// What vectors cover, or `None` if nothing of them shows.
     vectors: Contents<VectorKey, VectorGeometry, Option<(Area, MaskImage)>>,
+    /// The external textures in the scene, and the images they had.
+    externals: HashMap<ExternalTextureId, Option<AssetId<Image>>>,
+    glows: Contents<[u32; 4], KeptGlow, Option<(Area, MaskImage)>>,
     masks: Contents<u64, MaskImage, Handle<Image>>,
     images: Contents<(u64, ImageSampling), RasterImage, Handle<Image>>,
     ramps: Contents<u64, Shade, Handle<Image>>,
@@ -178,7 +183,15 @@ pub(crate) fn sync(
         // In steps, so that a canvas can grow without new materials each time.
         reach: across.max(f32::MIN_POSITIVE).log2().ceil().exp2(),
     };
-    let same_textures = !textures.as_ref().is_some_and(DetectChanges::is_changed);
+    // New pixels in the same image need no other entities.
+    let same_textures = !textures.as_ref().is_some_and(DetectChanges::is_changed)
+        || shown.externals.iter().all(|(id, image)| {
+            let textures = textures.as_ref();
+            textures
+                .and_then(|textures| textures.image(*id))
+                .map(Handle::id)
+                == *image
+        });
     if shown.view == Some(view) && same_ui && same_textures {
         return;
     }
@@ -189,6 +202,7 @@ pub(crate) fn sync(
     shown.view = Some(view);
     shown.ui = Some(ui.identity().clone());
 
+    shown.externals.clear();
     let tree = Tree::read(ui.host().runtime());
     let mut builder = Builder {
         scene: frame.scene(),
@@ -221,6 +235,7 @@ pub(crate) fn sync(
     shown.place_widgets(&tree, view.canvas, &mut entities);
     shown.place_pieces(&wanted, view.canvas, &mut latest, &mut entities.commands);
     shown.vectors.sweep();
+    shown.glows.sweep();
     shown.masks.sweep();
     shown.images.sweep();
     shown.ramps.sweep();
@@ -229,6 +244,31 @@ pub(crate) fn sync(
     ui.stack = stack;
     let widgets = shown.widgets.iter();
     ui.entities = widgets.map(|(id, widget)| (*id, widget.entity)).collect();
+}
+
+/// Binds external images again that have been made anew, for example with another
+/// size. Bevy keeps showing the old ones in materials that do not change.
+pub(crate) fn follow_images(
+    mut changes: MessageReader<AssetEvent<Image>>,
+    shown: Res<Shown>,
+    mut materials: ResMut<Assets<SolidMaterial>>,
+) {
+    for change in changes.read() {
+        let AssetEvent::Modified { id } = change else {
+            continue;
+        };
+        if !shown.externals.values().any(|image| *image == Some(*id)) {
+            continue;
+        }
+        for (key, material) in &shown.materials {
+            let affected =
+                matches!(key.picture_key(), Some(PictureKey::External(image, _)) if image == *id);
+            if affected && let Some(mut material) = materials.get_mut(material) {
+                // Reaching for it marks it as changed.
+                let _: &mut SolidMaterial = &mut material;
+            }
+        }
+    }
 }
 
 impl Shown {
@@ -467,7 +507,7 @@ impl Site<'_> {
     }
 }
 
-impl Builder<'_, '_> {
+impl<'a> Builder<'a, '_> {
     /// Shows what it can, and returns the first error.
     fn build(&mut self) -> Result<(), SolidError> {
         let mut result = Ok(());
@@ -481,8 +521,8 @@ impl Builder<'_, '_> {
                     self.layers.pop();
                 }
                 // The lights of the scene cast them.
-                DrawCommand::DrawShadow { .. }
-                | DrawCommand::DrawMask {
+                DrawCommand::DrawShadow { color, .. } if !glows(*color) => {}
+                DrawCommand::DrawMask {
                     blend: MaskBlend::Squared,
                     ..
                 } => {}
@@ -517,7 +557,9 @@ impl Builder<'_, '_> {
             whole,
             seen: self.clipped(whole, clip)?,
         };
-        if site.seen[2] <= 0.0 || site.seen[3] <= 0.0 {
+        // A glow reaches further than what casts it.
+        let glow = matches!(command, DrawCommand::DrawShadow { .. });
+        if !glow && (site.seen[2] <= 0.0 || site.seen[3] <= 0.0) {
             return Ok(());
         }
         let shown = match *command {
@@ -537,7 +579,7 @@ impl Builder<'_, '_> {
                 blend,
                 ..
             } => match self.scene.mask(mask) {
-                Some(mask) => self.show_mask(site, mask, paint, blend, turn),
+                Some(mask) => self.show_mask(site, mask, paint, blend, (turn, Rise::Surface)),
                 None => Ok(false),
             },
             DrawCommand::DrawVector {
@@ -555,6 +597,7 @@ impl Builder<'_, '_> {
                 };
                 self.show_vector(site, place, paint)
             }
+            DrawCommand::DrawShadow { color, .. } => self.show_glow(site, command, color),
             DrawCommand::DrawImage {
                 image,
                 tint,
@@ -575,6 +618,7 @@ impl Builder<'_, '_> {
                         ink: Ink::Plain(tint.channels()),
                         contrast: 0.0,
                         turn,
+                        rise: Rise::Surface,
                     };
                     self.show_picture(site, PictureKey::Color(image.id()), &look, image)
                 }
@@ -586,12 +630,13 @@ impl Builder<'_, '_> {
                 tint,
                 turn,
                 ..
-            } => match self.textures.and_then(|textures| textures.image(texture)) {
+            } => match self.external(texture) {
                 Some(image) => {
                     let look = Look {
                         ink: Ink::Plain(tint.channels()),
                         contrast: 0.0,
                         turn,
+                        rise: Rise::Surface,
                     };
                     let key = PictureKey::External(image.id(), alpha);
                     self.show_picture(site, key, &look, image.clone())
@@ -602,6 +647,13 @@ impl Builder<'_, '_> {
         };
         self.unsupported += usize::from(!shown?);
         Ok(())
+    }
+
+    fn external(&mut self, texture: ExternalTextureId) -> Option<&'a Handle<Image>> {
+        let image = self.textures.and_then(|textures| textures.image(texture));
+        let known = image.map(Handle::id);
+        self.shown.externals.insert(texture, known);
+        image
     }
 
     /// What `clip` and the open layers leave of `area`, except for their corners.
@@ -778,7 +830,7 @@ impl Builder<'_, '_> {
         mask: &MaskImage,
         paint: RecordedPaint,
         blend: MaskBlend,
-        turn: QuarterTurn,
+        (turn, rise): (QuarterTurn, Rise),
     ) -> Result<bool, SolidError> {
         let Some(ink) = Ink::new(self.scene, paint) else {
             return Ok(false);
@@ -789,6 +841,7 @@ impl Builder<'_, '_> {
                 .map_or(0.0, |color| blend.contrast_factor(color)),
             ink,
             turn,
+            rise,
         };
         let image = self.shown.masks.find(
             mask.content_key(),
@@ -835,7 +888,55 @@ impl Builder<'_, '_> {
             seen: self.clipped(whole, place.clip)?,
             ..site
         };
-        self.show_mask(site, &mask, paint, MaskBlend::Linear, QuarterTurn::None)
+        let place = (QuarterTurn::None, Rise::Surface);
+        self.show_mask(site, &mask, paint, MaskBlend::Linear, place)
+    }
+
+    /// Shows a shadow with the color of a light.
+    fn show_glow(
+        &mut self,
+        site: Site,
+        command: &DrawCommand,
+        color: Color,
+    ) -> Result<bool, SolidError> {
+        let DrawCommand::DrawShadow {
+            caster,
+            shadow,
+            clip,
+            ..
+        } = *command
+        else {
+            return Ok(false);
+        };
+        let viewport = self.scene.viewport();
+        let glow = Glow {
+            caster,
+            shadow,
+            clip,
+            viewport,
+            source: match caster {
+                ShadowCaster::Mask { mask, .. } => self.scene.mask(mask).map(Source::Mask),
+                ShadowCaster::Vector { vector, .. } => {
+                    self.scene.vector(vector).map(Source::Vector)
+                }
+                _ => None,
+            },
+        };
+        let known = self.shown.glows.find(
+            site.whole.map(f32::to_bits),
+            |known| known.is(&glow),
+            || Ok::<_, SolidError>((glow.keep(), glow.cover()?)),
+        )?;
+        let Some((whole, mask)) = known else {
+            return Ok(true);
+        };
+        let site = Site {
+            whole,
+            seen: self.clipped(whole, clip)?,
+            ..site
+        };
+        let place = (QuarterTurn::None, Rise::Glow);
+        self.show_mask(site, &mask, Paint::Solid(color), MaskBlend::Linear, place)
     }
 
     fn show_picture(
@@ -870,7 +971,11 @@ impl Builder<'_, '_> {
             Form::picture(size(seen), part, look.turn),
             material,
         );
-        self.stack.place(&[seen], Top::after(order.level, z));
+        let top = match look.rise {
+            Rise::Surface => z,
+            Rise::Glow => below.height,
+        };
+        self.stack.place(&[seen], Top::after(order.level, top));
         Ok(true)
     }
 
@@ -947,6 +1052,24 @@ struct Look {
     ink: Ink,
     contrast: f32,
     turn: QuarterTurn,
+    rise: Rise,
+}
+
+/// What a picture does to the height of what is drawn over it.
+#[derive(Clone, Copy)]
+enum Rise {
+    /// That lies on it.
+    Surface,
+    /// That stands in the middle of it.
+    Glow,
+}
+
+/// Whether a shadow is light that shines on what is around it. Others are left to
+/// the lights of the scene.
+fn glows(color: Color) -> bool {
+    const DARK: f32 = 0.03;
+    let [red, green, blue, alpha] = color.channels();
+    alpha > 0.0 && red.max(green).max(blue) > DARK
 }
 
 /// The box of a layer's clip.
@@ -986,10 +1109,5 @@ fn cover(
         paint: Paint::Solid(Color::WHITE),
         clip: place.clip,
     });
-    let covered = VectorRasterizer::default().prepare(&alone)?;
-    let [DrawCommand::DrawMask { rect, mask, .. }] = covered.commands() else {
-        return Ok(None);
-    };
-    let mask = covered.mask(*mask);
-    Ok(mask.map(|mask| (rect.values(), mask.clone())))
+    glow::cover(&alone)
 }
