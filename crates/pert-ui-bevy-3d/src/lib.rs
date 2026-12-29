@@ -52,7 +52,7 @@
 //!   the others, and what else could not be shown.
 //! - Bevy does not say what a key types without modifiers, so a shortcut on shifted
 //!   punctuation is not recognized.
-//! - Touches do not reach the interface.
+//! - Only the first finger on a touchscreen reaches the interface, as the pointer.
 //!
 //! See `plans/solid-3d-plan.md` for what is planned.
 
@@ -70,6 +70,7 @@ mod stack;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod touch;
 mod tree;
 mod ui;
 

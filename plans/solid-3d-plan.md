@@ -28,7 +28,7 @@ An interface can be seen and used in 3D through the public API of `pert-ui`.
 | Shadows | Those of the lights. A shadow with a light color becomes a glow. |
 | Updates | Only meshes whose form, color or place differs are touched. A static interface costs no paint, query or upload. |
 | Pointer | A ray hits a mesh, or the plane of the canvas, and is taken back to the plane of the interface. A drag goes on in the plane it began in. |
-| Mouse, keyboard, input method, cursor | From the window of a `SolidCamera`. `SolidInputState` tells the application what it may use. |
+| Mouse, touch, keyboard, input method, cursor | From the window of a `SolidCamera`. `SolidInputState` tells the application what it may use. The first finger is the pointer. A pinch on a touchpad is passed on where Bevy reports it. |
 | Hiding | While the canvas is hidden or missing, the interface counts as occluded: timers run, but it neither paints nor has focus. |
 | Waking | A thread wakes a reactive application at the deadlines of the interface. |
 
@@ -94,7 +94,9 @@ The scene without the interface took 4 ms. Bevy's four default shadow maps made 
 
 ## 6. Also missing
 
-- Touch, and accessibility.
+- Accessibility.
+- Gestures with several fingers, and scrolling by dragging one. `pert-ui` has one
+  pointer.
 - The names of what is under a pointer that is not the mouse, for controllers.
 - Several interfaces at the same time. There is one `SolidUi`.
 - A look at `wasm32`, macOS and Windows. The library compiles for `wasm32`, but none

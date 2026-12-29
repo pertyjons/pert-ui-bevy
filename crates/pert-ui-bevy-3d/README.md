@@ -2,7 +2,7 @@
 
 An experiment: a [`pert-ui`](https://github.com/pertyjons/pert-ui) interface as
 solid entities in a 3D Bevy scene. Components become entities, drawing commands
-become meshes with height, and the mouse, the keyboard and input methods work
+become meshes with height, and the mouse, touch, the keyboard and input methods work
 through any camera angle.
 
 ```bash

@@ -2,7 +2,7 @@
 
 use crate::{
     SolidDiagnostics, SolidInputState, SolidLayout, SolidStats, SolidUi, input, keyboard, material,
-    pointer, sync,
+    pointer, sync, touch,
 };
 use bevy_app::{App, AppExit, Last, OnAppExitSystems, Plugin, PostUpdate, PreUpdate};
 use bevy_asset::{AssetEvent, AssetEventSystems};
@@ -15,8 +15,10 @@ use bevy_ecs::{
 use bevy_image::Image;
 use bevy_input::{
     InputSystems,
+    gestures::PinchGesture,
     keyboard::KeyboardInput,
     mouse::{MouseButtonInput, MouseWheel},
+    touch::TouchInput,
 };
 use bevy_transform::TransformSystems;
 use bevy_window::{Ime, RequestRedraw, WindowFocused};
@@ -34,7 +36,7 @@ use {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
 #[non_exhaustive]
 pub enum SolidSystems {
-    /// Passes on the mouse and the keyboard, in `PreUpdate`.
+    /// Passes on the mouse, touches and the keyboard, in `PreUpdate`.
     Input,
     /// Updates the host and brings the entities in step with its scene.
     Sync,
@@ -60,6 +62,7 @@ impl Plugin for PertUiSolidPlugin {
             .init_resource::<SolidInputState>()
             .init_resource::<input::Hud>()
             .init_resource::<keyboard::HeldKeys>()
+            .init_resource::<touch::Finger>()
             .init_resource::<PertUiExternalTextures>()
             .init_resource::<sync::Shown>()
             // Headless apps lack the plugins that register these.
@@ -67,6 +70,8 @@ impl Plugin for PertUiSolidPlugin {
             .add_message::<AssetEvent<Image>>()
             .add_message::<MouseButtonInput>()
             .add_message::<MouseWheel>()
+            .add_message::<PinchGesture>()
+            .add_message::<TouchInput>()
             .add_message::<KeyboardInput>()
             .add_message::<Ime>()
             .add_message::<WindowFocused>()
@@ -78,7 +83,12 @@ impl Plugin for PertUiSolidPlugin {
             )
             .add_systems(
                 PreUpdate,
-                (input::ask_hud, input::point, keyboard::type_keys)
+                (
+                    input::ask_hud,
+                    touch::touch,
+                    input::point,
+                    keyboard::type_keys,
+                )
                     .chain()
                     .in_set(SolidSystems::Input),
             )

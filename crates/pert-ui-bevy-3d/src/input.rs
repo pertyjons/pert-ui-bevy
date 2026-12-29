@@ -3,6 +3,7 @@
 use crate::{
     SolidCanvas, SolidDiagnostics, SolidError, SolidPointer, SolidStats, SolidUi,
     keyboard::{Composition, HeldKeys},
+    touch::{Finger, Owner},
 };
 use bevy_camera::{Camera, NormalizedRenderTarget, RenderTarget};
 use bevy_ecs::{
@@ -17,6 +18,7 @@ use bevy_ecs::{
 };
 use bevy_input::{
     ButtonState,
+    gestures::PinchGesture,
     keyboard::KeyboardInput,
     mouse::{MouseButton, MouseButtonInput, MouseScrollUnit, MouseWheel},
 };
@@ -24,7 +26,7 @@ use bevy_math::Vec2;
 use bevy_shape::Ray3d;
 use bevy_transform::components::GlobalTransform;
 use bevy_window::{CursorIcon, PrimaryWindow, RequestRedraw, SystemCursorIcon, Window};
-use pert_ui::{PointerButton, PointerKind, host::HostIntegration};
+use pert_ui::{Magnification, PointerButton, PointerKind, host::HostIntegration};
 use pert_ui_bevy::{PertUiInputState, map_cursor_icon};
 use pert_ui_scene::{Point, Rect};
 
@@ -33,8 +35,9 @@ const LINE: f32 = 32.0;
 
 /// Marks a camera whose window works the interface.
 ///
-/// The mouse, the wheel, the keyboard and the input method of the window then
-/// reach the [`SolidUi`], and it decides the mouse cursor. Without such a camera
+/// The mouse, the wheel, a finger on the screen, the keyboard and the input method
+/// of the window then reach the [`SolidUi`], and it decides the mouse cursor. The
+/// first finger is the pointer, and others belong to the application. Without such a camera
 /// the application passes on a pointer of its own with [`SolidPointer`], for
 /// example from a controller. Only the first one that sees the mouse is used.
 ///
@@ -56,7 +59,7 @@ pub struct SolidInputState {
 }
 
 impl SolidInputState {
-    /// Whether the mouse is on the interface or is held by it. A button that was
+    /// Whether the mouse or a finger is on the interface or is held by it. A button that was
     /// pressed beside the interface belongs to the application until it is
     /// released.
     #[must_use]
@@ -127,13 +130,24 @@ impl Eyes<'_, '_> {
             })
     }
 
-    /// The window with the mouse in the view of a camera, and the ray there. The
-    /// camera that draws last is the one in front.
+    /// The window with the mouse in the view of a camera, and the ray there.
     fn ray(&self) -> Option<(Entity, Ray3d)> {
-        let rays = self.all().filter_map(|(entity, window, camera, place)| {
+        self.front(|_, window| window.cursor_position())
+    }
+
+    /// The ray at a place in a window, in logical pixels.
+    pub(crate) fn ray_at(&self, window: Entity, at: Vec2) -> Option<Ray3d> {
+        let seen = self.front(|entity, _| (entity == window).then_some(at));
+        seen.map(|(_, ray)| ray)
+    }
+
+    /// The ray at `place` of a window. The camera that draws last is the one in
+    /// front.
+    fn front(&self, place: impl Fn(Entity, &Window) -> Option<Vec2>) -> Option<(Entity, Ray3d)> {
+        let rays = self.all().filter_map(|(entity, window, camera, eye)| {
             let view = camera.logical_viewport_rect()?;
-            let at = window.cursor_position().filter(|at| view.contains(*at))?;
-            let ray = camera.viewport_to_world(place, at).ok()?;
+            let at = place(entity, window).filter(|at| view.contains(*at))?;
+            let ray = camera.viewport_to_world(eye, at).ok()?;
             Some((camera.order, (entity, ray)))
         });
         rays.max_by_key(|(order, _)| *order).map(|(_, seen)| seen)
@@ -151,12 +165,24 @@ impl Eyes<'_, '_> {
 pub(crate) struct Mouse<'w, 's> {
     buttons: MessageReader<'w, 's, MouseButtonInput>,
     wheel: MessageReader<'w, 's, MouseWheel>,
+    pinch: MessageReader<'w, 's, PinchGesture>,
     keys: MessageReader<'w, 's, KeyboardInput>,
     held: Res<'w, HeldKeys>,
     canvas: Option<Single<'w, 's, Ref<'static, GlobalTransform>, With<SolidCanvas>>>,
     stats: Res<'w, SolidStats>,
     /// The ordinary interface over the window, which comes first.
     hud: Res<'w, Hud>,
+    /// While one is on the screen, the mouse rests.
+    finger: Res<'w, Finger>,
+}
+
+impl Mouse<'_, '_> {
+    fn clear(&mut self) {
+        self.buttons.clear();
+        self.wheel.clear();
+        self.pinch.clear();
+        self.keys.clear();
+    }
 }
 
 /// What the mouse did in earlier updates.
@@ -202,15 +228,24 @@ pub(crate) fn point(
     mut diagnostics: ResMut<SolidDiagnostics>,
 ) {
     if eyes.cameras.is_empty() {
-        mouse.buttons.clear();
-        mouse.wheel.clear();
-        mouse.keys.clear();
+        mouse.clear();
+        return;
+    }
+    if let Some(owner) = mouse.finger.owner {
+        mouse.clear();
+        // The mouse has to point anew afterwards.
+        memory.ray = None;
+        memory.inside = false;
+        let next = SolidInputState {
+            wants_pointer: matches!(owner, Owner::Interface(_)),
+            ..*state
+        };
+        state.set_if_neq(next);
         return;
     }
     if let Err(error) = follow(&eyes, &mut mouse, &mut pointer, &mut memory) {
         diagnostics.record(&error);
-        mouse.buttons.clear();
-        mouse.wheel.clear();
+        mouse.clear();
         memory.outside.clear();
     }
     let wants_pointer = pointer.is_held() || (memory.inside && !memory.was_outside);
@@ -257,6 +292,7 @@ fn follow(
     let was_here = std::mem::replace(&mut memory.ray, ray.or(last)).is_some();
     let Some(ray) = memory.ray else {
         mouse.wheel.clear();
+        mouse.pinch.clear();
         for event in mouse.buttons.read().filter(|event| ours(event.window)) {
             let button = pointer_button(event.button);
             memory.take_back(button);
@@ -268,7 +304,7 @@ fn follow(
         // Once, since the application can have a pointer of its own.
         return if was_here { pointer.leave() } else { Ok(()) };
     };
-    if moved || !mouse.buttons.is_empty() || !mouse.wheel.is_empty() {
+    if moved || !mouse.buttons.is_empty() || !mouse.wheel.is_empty() || !mouse.pinch.is_empty() {
         pointer.hold(held.modifiers())?;
         memory.inside = claims(pointer, ray, PointerKind::Move)?;
     }
@@ -302,11 +338,19 @@ fn follow(
         let down = Point::new(-event.x * step, -event.y * step)?;
         claims(pointer, ray, PointerKind::Scroll(down))?;
     }
+    for PinchGesture(growth) in mouse.pinch.read() {
+        let factor = Magnification::new(1.0 + growth)?;
+        claims(pointer, ray, PointerKind::Pinch(factor))?;
+    }
     Ok(())
 }
 
 /// Sends an event and returns whether it was for the interface.
-fn claims(pointer: &mut SolidPointer, ray: Ray3d, kind: PointerKind) -> Result<bool, SolidError> {
+pub(crate) fn claims(
+    pointer: &mut SolidPointer,
+    ray: Ray3d,
+    kind: PointerKind,
+) -> Result<bool, SolidError> {
     let dispatch = pointer.dispatch(ray, kind)?;
     Ok(dispatch.is_some_and(|dispatch| dispatch.claimed_by_ui))
 }

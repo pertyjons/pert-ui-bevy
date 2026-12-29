@@ -71,8 +71,8 @@ interface as solid entities instead of a texture. It owns its own `PertUiHost` i
 public API of this crate and `pert-ui` is used there. `sync.rs` turns a new
 revision into entities, `tree.rs` guesses the component behind each command,
 `stack.rs` gives heights, `material.rs` and `solid.wesl` draw, `pointer.rs` takes
-rays back to the plane, and `input.rs` and `keyboard.rs` pass on what a window with a
-`SolidCamera` gets. Its example compiles the panels of `examples/farseed`, so changes
+rays back to the plane, and `input.rs`, `touch.rs` and `keyboard.rs` pass on what a window
+with a `SolidCamera` gets. Its example compiles the panels of `examples/farseed`, so changes
 there affect it.
 
 ## Invariants

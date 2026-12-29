@@ -25,6 +25,7 @@ use bevy_input::{
     ButtonState,
     keyboard::{Key, KeyCode as BevyKey, KeyboardInput},
     mouse::{MouseButton, MouseButtonInput},
+    touch::{TouchInput, TouchPhase},
 };
 use bevy_math::{Dir3, Quat, UVec2, Vec2, Vec3};
 use bevy_mesh::{Mesh, Mesh3d};
@@ -1217,4 +1218,49 @@ fn a_blurred_line_fades_as_it_does_in_pert_ui() {
     // Its mask holds the square root of the coverage.
     assert_eq!(glow.contrast(), -1.0);
     assert!(line.contrast() >= 0.0);
+}
+
+#[test]
+fn the_first_finger_is_the_pointer() {
+    let (mut app, window, _, model) = typing();
+    aim(&mut app, window, "add");
+    let mut state = app.world_mut().get_mut::<Window>(window).unwrap();
+    let on_button = state.cursor_position().unwrap();
+    state.set_cursor_position(None);
+    let send = |app: &mut App, id, phase, position| {
+        app.world_mut().write_message(TouchInput {
+            phase,
+            position,
+            window,
+            force: None,
+            id,
+        });
+        app.update();
+        input_state(app).wants_pointer()
+    };
+    let beside = Vec2::new(2.0, 2.0);
+    assert!(send(&mut app, 1, TouchPhase::Started, on_button));
+    // A second finger neither moves nor releases it.
+    assert!(send(&mut app, 2, TouchPhase::Started, beside));
+    assert!(send(&mut app, 2, TouchPhase::Ended, beside));
+    assert_eq!(model.clicks.get().unwrap(), 0);
+    assert!(send(&mut app, 1, TouchPhase::Ended, on_button));
+    assert_eq!(model.clicks.get().unwrap(), 1);
+    app.update();
+    assert!(!input_state(&app).wants_pointer());
+    // It can slide away or be cancelled without a click.
+    send(&mut app, 1, TouchPhase::Started, on_button);
+    send(&mut app, 1, TouchPhase::Moved, beside);
+    send(&mut app, 1, TouchPhase::Ended, beside);
+    send(&mut app, 1, TouchPhase::Started, on_button);
+    send(&mut app, 1, TouchPhase::Canceled, on_button);
+    assert_eq!(model.clicks.get().unwrap(), 1);
+    // Beside the interface it is the application's until it is lifted.
+    assert!(!send(&mut app, 1, TouchPhase::Started, beside));
+    assert!(!send(&mut app, 1, TouchPhase::Moved, on_button));
+    assert!(!send(&mut app, 1, TouchPhase::Ended, on_button));
+    assert_eq!(model.clicks.get().unwrap(), 1);
+    click(&mut app, window, "add");
+    assert_eq!(model.clicks.get().unwrap(), 2);
+    stats(&app);
 }
