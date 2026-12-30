@@ -230,7 +230,7 @@ pub(crate) fn coverage_image(mask: &MaskImage) -> Image {
     );
     image.data = Some(levels.concat());
     image.texture_descriptor.mip_level_count = count;
-    image.sampler = sampler(ImageFilterMode::Linear);
+    image.sampler = smooth_sampler();
     image
 }
 
@@ -244,19 +244,19 @@ pub(crate) fn color_image(source: &RasterImage, sampling: ImageSampling) -> Imag
     );
     image.sampler = match sampling {
         ImageSampling::Nearest => ImageSampler::nearest(),
-        _ => sampler(ImageFilterMode::Linear),
+        _ => smooth_sampler(),
     };
     image
 }
 
 /// Sharp also where the interface is seen from the side.
-fn sampler(filter: ImageFilterMode) -> ImageSampler {
+fn smooth_sampler() -> ImageSampler {
     ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
-        mag_filter: filter,
-        min_filter: filter,
-        mipmap_filter: filter,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
         anisotropy_clamp: 16,
         ..ImageSamplerDescriptor::default()
     })

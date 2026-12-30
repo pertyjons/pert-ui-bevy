@@ -91,10 +91,7 @@ pub(crate) fn focus(
     mut held: ResMut<HeldKeys>,
     mut diagnostics: ResMut<SolidDiagnostics>,
 ) {
-    let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
-    let lost = changes.read();
-    let lost = lost.filter(|change| ours(change.window) && !change.focused);
-    held.lost = lost.count() > 0;
+    held.lost = eyes.lost_focus(&mut changes);
     let Some(mut ui) = ui else { return };
     if !eyes.has_focus() || (ui.focused && !held.lost) {
         return;
@@ -181,12 +178,11 @@ fn forward(
         let late = eyes.has_focus() && !eyes.is_focused(window);
         unseen || late || (typed.hud.wants_keyboard && eyes.is_primary(window))
     };
-    let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
     if !typed.keys.is_empty() || !typed.ime.is_empty() {
         // Keeps the clock right for keys that are held or pressed twice.
         ui.host_mut().flush_now()?;
     }
-    for event in typed.keys.read().filter(|event| ours(event.window)) {
+    for event in typed.keys.read().filter(|event| eyes.watches(event.window)) {
         held.follow(event);
         // It still gets releases, or a key could stay down.
         if covered(event.window) && event.state == ButtonState::Pressed {
@@ -203,7 +199,7 @@ fn forward(
         | Ime::Disabled { window }) = event;
         // What it is up to still counts.
         let news = matches!(event, Ime::Enabled { .. } | Ime::Disabled { .. });
-        if ours(*window) && (news || !covered(*window)) {
+        if eyes.watches(*window) && (news || !covered(*window)) {
             compose(ui, event)?;
         }
     }

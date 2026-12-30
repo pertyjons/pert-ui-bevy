@@ -161,6 +161,18 @@ impl Eyes<'_, '_> {
         rays.max_by_key(|(order, _)| *order).map(|(_, seen)| seen)
     }
 
+    /// Whether a camera sees the interface through `window`.
+    pub(crate) fn watches(&self, window: Entity) -> bool {
+        self.all().any(|(eye, ..)| eye == window)
+    }
+
+    /// Whether one of the windows has lost focus. Reads all of `changes`.
+    pub(crate) fn lost_focus(&self, changes: &mut MessageReader<WindowFocused>) -> bool {
+        let lost = changes.read();
+        let lost = lost.filter(|change| self.watches(change.window) && !change.focused);
+        lost.count() > 0
+    }
+
     pub(crate) fn is_focused(&self, window: Entity) -> bool {
         let window = self.windows.get(window);
         window.is_ok_and(|(_, window)| window.focused)
@@ -215,8 +227,6 @@ pub(crate) struct MouseMemory {
     fresh: u8,
     /// Buttons that were pressed beside the interface, and in which window.
     outside: Vec<(PointerButton, Entity)>,
-    /// Whether a window lost focus in this update.
-    lost: bool,
     /// Whether there were any in this update, so that the release of the last one
     /// also belongs to the application.
     was_outside: bool,
@@ -264,12 +274,17 @@ pub(crate) fn point(
         state.set_if_neq(next);
         return;
     }
+    let lost = eyes.lost_focus(&mut mouse.focus);
+    if lost {
+        // Their releases may never arrive.
+        memory.outside.clear();
+    }
     if let Err(error) = follow(&eyes, &mut mouse, &mut pointer, &mut memory) {
         diagnostics.record(&error);
         mouse.clear();
         memory.outside.clear();
     }
-    if memory.lost {
+    if lost {
         // Also of what was pressed just before.
         let focused = |(_, window): &(PointerButton, Entity)| eyes.is_focused(*window);
         memory.outside.retain(focused);
@@ -288,17 +303,9 @@ fn follow(
     pointer: &mut SolidPointer,
     memory: &mut MouseMemory,
 ) -> Result<(), SolidError> {
-    let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
-    let lost = mouse.focus.read();
-    let lost = lost.filter(|event| ours(event.window) && !event.focused);
-    memory.lost = lost.count() > 0;
-    if memory.lost {
-        // Their releases may never arrive.
-        memory.outside.clear();
-    }
     memory.was_outside = !memory.outside.is_empty();
     let mut held = mouse.held.clone();
-    for event in mouse.keys.read().filter(|event| ours(event.window)) {
+    for event in mouse.keys.read().filter(|event| eyes.watches(event.window)) {
         held.follow(event);
     }
     let covered = |window: Entity| mouse.hud.wants_pointer && eyes.is_primary(window);
@@ -321,7 +328,11 @@ fn follow(
     let Some((window, ray)) = memory.ray else {
         mouse.wheel.clear();
         mouse.pinch.clear();
-        for event in mouse.buttons.read().filter(|event| ours(event.window)) {
+        for event in mouse
+            .buttons
+            .read()
+            .filter(|event| eyes.watches(event.window))
+        {
             let button = pointer_button(event.button);
             memory.take_back(button);
             if event.state == ButtonState::Pressed {
@@ -338,7 +349,11 @@ fn follow(
     }
     let here = |other: Entity| other == window;
     let was_held = pointer.is_held();
-    for event in mouse.buttons.read().filter(|event| ours(event.window)) {
+    for event in mouse
+        .buttons
+        .read()
+        .filter(|event| eyes.watches(event.window))
+    {
         let button = pointer_button(event.button);
         let was_away = memory.take_back(button);
         match event.state {
@@ -422,36 +437,58 @@ pub(crate) fn sync_window(
 ) {
     // Without a canvas nobody sees where text goes.
     let mut shown = ui.zip(canvas);
-    let seen = eyes.ray();
-    // A drag keeps its cursor beside the view.
-    if seen.is_some() || !state.wants_pointer() || shown.is_none() {
-        let wanted = seen.filter(|_| state.wants_pointer()).zip(shown.as_ref());
-        let wanted = wanted.map(|((window, _), (ui, _))| {
-            (window, map_cursor_icon(ui.host().runtime().cursor_icon()))
-        });
-        // Beside the interface the cursor belongs to the application, which gets
-        // it back as it was in the beginning.
-        // Others can have changed it since.
-        let shows = |(window, icon): (Entity, SystemCursorIcon)| {
-            let current = eyes.cursors.get(window);
-            current.is_ok_and(|current| *current == CursorIcon::System(icon))
-        };
-        if let Some((old, icon)) = asked.cursor
-            && shows((old, icon))
-            && wanted.is_none_or(|(window, _)| window != old)
-        {
-            set_cursor(&mut commands, old, SystemCursorIcon::Default);
-        }
-        if let Some((window, icon)) = wanted
-            && !shows((window, icon))
-        {
-            set_cursor(&mut commands, window, icon);
-        }
-        asked.cursor = wanted;
-    }
+    let ui = shown.as_ref().map(|(ui, _)| &**ui);
+    sync_cursor(ui, &eyes, *state, &mut asked.cursor, &mut commands);
+    let shown = shown.as_mut().map(|(ui, canvas)| (&mut **ui, **canvas));
+    sync_ime(shown, &eyes, &mut asked.typing, &mut commands, &mut redraw);
+}
 
+fn sync_cursor(
+    ui: Option<&SolidUi>,
+    eyes: &Eyes,
+    state: SolidInputState,
+    asked: &mut Option<(Entity, SystemCursorIcon)>,
+    commands: &mut Commands,
+) {
+    let seen = eyes.ray();
+    if seen.is_none() && state.wants_pointer() && ui.is_some() {
+        // A drag keeps its cursor beside the view.
+        return;
+    }
+    let wanted = seen.filter(|_| state.wants_pointer()).zip(ui);
+    let wanted = wanted
+        .map(|((window, _), ui)| (window, map_cursor_icon(ui.host().runtime().cursor_icon())));
+    // Others can have changed it since.
+    let shows = |(window, icon): (Entity, SystemCursorIcon)| {
+        let current = eyes.cursors.get(window);
+        current.is_ok_and(|current| *current == CursorIcon::System(icon))
+    };
+    // Beside the interface the cursor belongs to the application, which gets it
+    // back as it was in the beginning.
+    if let Some((old, icon)) = *asked
+        && shows((old, icon))
+        && wanted.is_none_or(|(window, _)| window != old)
+    {
+        set_cursor(commands, old, SystemCursorIcon::Default);
+    }
+    if let Some((window, icon)) = wanted
+        && !shows((window, icon))
+    {
+        set_cursor(commands, window, icon);
+    }
+    *asked = wanted;
+}
+
+/// Turns the input method on where the interface takes text, and off again.
+fn sync_ime(
+    shown: Option<(&mut SolidUi, &GlobalTransform)>,
+    eyes: &Eyes,
+    asked: &mut Option<Entity>,
+    commands: &mut Commands,
+    redraw: &mut MessageWriter<RequestRedraw>,
+) {
     let mut caret = None;
-    if let Some((ui, canvas)) = &mut shown {
+    if let Some((ui, canvas)) = shown {
         let runtime = ui.host().runtime();
         let recipient = runtime.text_input_state();
         let abandoned = match (&ui.composing, &recipient) {
@@ -473,21 +510,21 @@ pub(crate) fn sync_window(
             ui.composing = Composition::Resetting;
             redraw.write(RequestRedraw);
         } else if let Some((_, state)) = recipient {
-            caret = caret_place(&eyes, ui, canvas, state.caret);
+            caret = caret_place(eyes, ui, canvas, state.caret);
         }
     }
     // Otherwise the input method belongs to the application.
     let typing = caret.map(|(window, _)| window);
-    if let Some(old) = asked.typing.filter(|old| typing != Some(*old)) {
-        set_ime(&mut commands, old, None);
+    if let Some(old) = asked.filter(|old| typing != Some(*old)) {
+        set_ime(commands, old, None);
     }
     if let Some((window, at)) = caret
         && let Ok((_, seen)) = eyes.windows.get(window)
         && (!seen.ime_enabled || seen.ime_position != at)
     {
-        set_ime(&mut commands, window, Some(at));
+        set_ime(commands, window, Some(at));
     }
-    asked.typing = typing;
+    *asked = typing;
 }
 
 /// Where in which window something of the interface is.

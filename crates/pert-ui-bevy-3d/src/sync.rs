@@ -32,11 +32,11 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_transform::components::{GlobalTransform, Transform};
 use bevy_window::RequestRedraw;
 use pert_ui::SemanticRole;
-use pert_ui_bevy::{FrameRevision, PertUiExternalTextures, PertUiFrame};
+use pert_ui_bevy::{FrameRevision, PertUiExternalTextures};
 use pert_ui_scene::{
-    Border, Color, DisplayList, DrawCommand, ExternalTextureId, ImageSampling, LayerClip,
-    MaskBlend, MaskImage, Paint, QuarterTurn, RasterImage, RecordedPaint, Rect, ShadowCaster,
-    ShapeGeometry, VectorGeometry, VectorId,
+    Border, Color, DisplayList, DrawCommand, ExternalTextureId, GeometryError, ImageSampling,
+    LayerClip, MaskBlend, MaskImage, Paint, QuarterTurn, RasterImage, RecordedPaint, Rect,
+    ShadowCaster, ShapeGeometry, VectorGeometry, VectorId,
 };
 
 use std::sync::Arc;
@@ -209,8 +209,9 @@ pub(crate) fn sync(
     let Some(frame) = ui.host().latest_frame().cloned() else {
         return;
     };
-    let [_, _, width, height] = window_area(&frame);
-    let across = Vec2::new(width, height).length() * place.scale().abs().max_element();
+    let viewport = frame.scene().viewport();
+    let across = Vec2::new(viewport.width(), viewport.height()).length();
+    let across = across * place.scale().abs().max_element();
     let view = View {
         canvas,
         revision: frame.revision(),
@@ -220,13 +221,7 @@ pub(crate) fn sync(
     };
     // New pixels in the same image need no other entities.
     let same_textures = !textures.as_ref().is_some_and(DetectChanges::is_changed)
-        || shown.externals.iter().all(|(id, image)| {
-            let textures = textures.as_ref();
-            textures
-                .and_then(|textures| textures.image(*id))
-                .map(Handle::id)
-                == *image
-        });
+        || shown.has_images_of(textures.as_deref());
     if shown.view == Some(view) && same_ui && same_textures {
         return;
     }
@@ -269,11 +264,7 @@ pub(crate) fn sync(
     };
     shown.place_widgets(&tree, view.canvas, &mut entities);
     shown.place_pieces(&wanted, view.canvas, &mut latest, &mut entities.commands);
-    shown.vectors.sweep();
-    shown.glows.sweep();
-    shown.masks.sweep();
-    shown.images.sweep();
-    shown.ramps.sweep();
+    shown.sweep();
     *report.stats = latest;
     ui.tree = tree;
     ui.stack = stack;
@@ -336,6 +327,23 @@ impl Shown {
     /// Whether `image` is behind an external texture in the scene.
     fn uses(&self, image: AssetId<Image>) -> bool {
         self.externals.values().any(|known| *known == Some(image))
+    }
+
+    /// Whether the external textures in the scene still have the same images.
+    fn has_images_of(&self, textures: Option<&PertUiExternalTextures>) -> bool {
+        self.externals.iter().all(|(id, known)| {
+            let image = textures.and_then(|textures| textures.image(*id));
+            image.map(Handle::id) == *known
+        })
+    }
+
+    /// Drops the contents that the latest scene does not have.
+    fn sweep(&mut self) {
+        self.vectors.sweep();
+        self.glows.sweep();
+        self.masks.sweep();
+        self.images.sweep();
+        self.ramps.sweep();
     }
 
     fn clear(&mut self, commands: &mut Commands) {
@@ -435,6 +443,13 @@ impl Shown {
             };
             let look = (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()));
             let place = Transform::from_translation(want.at);
+            let owner = want.owner.and_then(|owner| self.widgets.get(&owner));
+            let parent = owner.map_or(canvas, |widget| widget.entity);
+            let part = SolidPiece {
+                parent,
+                rise: want.rise,
+                seen: want.seen,
+            };
             if let Some(piece) = self.pieces.get_mut(&id) {
                 if (piece.mesh, piece.material) != (want.mesh, want.material) {
                     let mut entity = commands.entity(piece.entity);
@@ -447,11 +462,6 @@ impl Shown {
                     (piece.mesh, piece.material) = (want.mesh, want.material);
                     stats.reshaped += 1;
                 }
-                let part = SolidPiece {
-                    parent: piece.part.parent,
-                    rise: want.rise,
-                    seen: want.seen,
-                };
                 if piece.part != part {
                     commands.entity(piece.entity).insert(part);
                     piece.part = part;
@@ -463,13 +473,6 @@ impl Shown {
                 }
                 continue;
             }
-            let owner = want.owner.and_then(|owner| self.widgets.get(&owner));
-            let parent = owner.map_or(canvas, |widget| widget.entity);
-            let part = SolidPiece {
-                parent,
-                rise: want.rise,
-                seen: want.seen,
-            };
             let mut entity = commands.spawn((look, place, part, ChildOf(parent)));
             if !want.material.casts_shadow() {
                 entity.insert(NotShadowCaster);
@@ -500,12 +503,6 @@ impl Shown {
         let materials: HashSet<MaterialKey> = wanted.iter().map(|want| want.material).collect();
         self.materials.retain(|key, _| materials.contains(key));
     }
-}
-
-/// The whole interface, in logical pixels.
-fn window_area(frame: &PertUiFrame) -> Area {
-    let viewport = frame.scene().viewport();
-    [0.0, 0.0, viewport.width(), viewport.height()]
 }
 
 /// What the coverage of a vector depends on, as bits, except whether its path is
@@ -558,6 +555,14 @@ fn middle([x, y, width, height]: Area) -> Vec2 {
 
 const fn size(area: Area) -> Vec2 {
     Vec2::new(area[2], area[3])
+}
+
+fn is_empty([_, _, width, height]: Area) -> bool {
+    width <= 0.0 || height <= 0.0
+}
+
+fn rect([x, y, width, height]: Area) -> Result<Rect, GeometryError> {
+    Rect::new(x, y, width, height)
 }
 
 impl Site<'_> {
@@ -643,7 +648,7 @@ impl<'a> Builder<'a, '_> {
             command,
             DrawCommand::DrawShadow { .. } | DrawCommand::DrawVector { .. }
         );
-        if !wider && (site.seen[2] <= 0.0 || site.seen[3] <= 0.0) {
+        if !wider && is_empty(site.seen) {
             return Ok(());
         }
         let shown = match *command {
@@ -663,7 +668,7 @@ impl<'a> Builder<'a, '_> {
                 blend,
                 ..
             } => match self.scene.mask(mask) {
-                Some(mask) => self.show_mask(site, mask, paint, blend, (turn, Rise::Surface)),
+                Some(mask) => self.show_mask(site, mask, paint, blend, turn, Rise::Surface),
                 None => Ok(false),
             },
             DrawCommand::DrawVector {
@@ -689,23 +694,7 @@ impl<'a> Builder<'a, '_> {
                 turn,
                 ..
             } => match self.scene.image(image) {
-                Some(source) => {
-                    let image = self.shown.images.find(
-                        (source.content_key(), sampling),
-                        |known| known == source,
-                        || {
-                            let image = color_image(source, sampling);
-                            Ok::<_, SolidError>((source.clone(), self.stores.images.add(image)))
-                        },
-                    )?;
-                    let look = Look {
-                        ink: Ink::Plain(tint.channels()),
-                        contrast: 0.0,
-                        turn,
-                        rise: Rise::Surface,
-                    };
-                    self.show_picture(site, PictureKey::Color(image.id()), &look, image)
-                }
+                Some(image) => self.show_image(site, image, sampling, &Look::tinted(tint, turn)),
                 None => Ok(false),
             },
             DrawCommand::DrawExternalTexture {
@@ -716,14 +705,8 @@ impl<'a> Builder<'a, '_> {
                 ..
             } => match self.external(texture) {
                 Some(image) => {
-                    let look = Look {
-                        ink: Ink::Plain(tint.channels()),
-                        contrast: 0.0,
-                        turn,
-                        rise: Rise::Surface,
-                    };
                     let key = PictureKey::External(image.id(), alpha);
-                    self.show_picture(site, key, &look, image.clone())
+                    self.show_picture(site, key, &Look::tinted(tint, turn), image.clone())
                 }
                 None => Ok(false),
             },
@@ -742,14 +725,12 @@ impl<'a> Builder<'a, '_> {
 
     /// What `clip` and the open layers leave of `area`, except for their corners.
     fn clipped(&self, area: Area, clip: Option<Rect>) -> Result<Area, SolidError> {
-        let [x, y, width, height] = area;
-        let mut left = Rect::new(x, y, width, height)?;
+        let mut left = rect(area)?;
         if let Some(clip) = clip {
             left = left.intersection(clip);
         }
         for clip in self.layers.iter().filter_map(|layer| layer.clip) {
-            let [x, y, width, height] = inside(clip);
-            left = left.intersection(Rect::new(x, y, width, height)?);
+            left = left.intersection(rect(inside(clip))?);
         }
         Ok(left.values())
     }
@@ -813,10 +794,7 @@ impl<'a> Builder<'a, '_> {
             ShapeGeometry::InsetRect { shape, inset, .. } => {
                 let inset = inset.get();
                 let whole = inset_area(site.whole, inset);
-                let [x, y, width, height] = site.seen;
-                let seen = Rect::new(x, y, width, height)?;
-                let [x, y, width, height] = whole;
-                let seen = seen.intersection(Rect::new(x, y, width, height)?);
+                let seen = rect(site.seen)?.intersection(rect(whole)?);
                 let site = Site {
                     whole,
                     seen: seen.values(),
@@ -862,7 +840,7 @@ impl<'a> Builder<'a, '_> {
         fill: Option<RecordedPaint>,
         border: Option<Border>,
     ) -> Result<bool, SolidError> {
-        if site.seen[2] <= 0.0 || site.seen[3] <= 0.0 {
+        if is_empty(site.seen) {
             return Ok(true);
         }
         let ink = |paint| Ink::new(self.scene, paint);
@@ -936,7 +914,8 @@ impl<'a> Builder<'a, '_> {
         mask: &MaskImage,
         paint: RecordedPaint,
         blend: MaskBlend,
-        (turn, rise): (QuarterTurn, Rise),
+        turn: QuarterTurn,
+        rise: Rise,
     ) -> Result<bool, SolidError> {
         let Some(ink) = Ink::new(self.scene, paint) else {
             return Ok(false);
@@ -958,6 +937,24 @@ impl<'a> Builder<'a, '_> {
             },
         )?;
         self.show_picture(site, PictureKey::Coverage(image.id()), &look, image)
+    }
+
+    fn show_image(
+        &mut self,
+        site: Site,
+        source: &RasterImage,
+        sampling: ImageSampling,
+        look: &Look,
+    ) -> Result<bool, SolidError> {
+        let image = self.shown.images.find(
+            (source.content_key(), sampling),
+            |known| known == source,
+            || {
+                let image = self.stores.images.add(color_image(source, sampling));
+                Ok::<_, SolidError>((source.clone(), image))
+            },
+        )?;
+        self.show_picture(site, PictureKey::Color(image.id()), look, image)
     }
 
     /// Shows the coverage of a vector, as text already is.
@@ -994,8 +991,10 @@ impl<'a> Builder<'a, '_> {
             seen: self.clipped(covered.area, place.clip)?,
             ..site
         };
-        let place = (covered.turn, Rise::Surface);
-        self.show_mask(site, &covered.mask, paint, covered.blend, place)
+        let Covered {
+            mask, blend, turn, ..
+        } = covered;
+        self.show_mask(site, &mask, paint, blend, turn, Rise::Surface)
     }
 
     /// Shows a shadow with the color of a light.
@@ -1041,8 +1040,10 @@ impl<'a> Builder<'a, '_> {
             seen: self.clipped(glow.area, clip)?,
             ..site
         };
-        let place = (glow.turn, Rise::Glow);
-        self.show_mask(site, &glow.mask, Paint::Solid(color), glow.blend, place)
+        let Covered {
+            mask, blend, turn, ..
+        } = glow;
+        self.show_mask(site, &mask, Paint::Solid(color), blend, turn, Rise::Glow)
     }
 
     fn show_picture(
@@ -1053,7 +1054,7 @@ impl<'a> Builder<'a, '_> {
         image: Handle<Image>,
     ) -> Result<bool, SolidError> {
         let ([x, y, width, height], seen) = (site.whole, site.seen);
-        if seen[2] <= 0.0 || seen[3] <= 0.0 || look.ink.is_invisible() {
+        if is_empty(seen) || look.ink.is_invisible() {
             return Ok(true);
         }
         let part = [
@@ -1175,6 +1176,18 @@ struct Look {
     contrast: f32,
     turn: QuarterTurn,
     rise: Rise,
+}
+
+impl Look {
+    /// For a picture with colors of its own.
+    const fn tinted(tint: Color, turn: QuarterTurn) -> Self {
+        Self {
+            ink: Ink::Plain(tint.channels()),
+            contrast: 0.0,
+            turn,
+            rise: Rise::Surface,
+        }
+    }
 }
 
 /// How solid something is.

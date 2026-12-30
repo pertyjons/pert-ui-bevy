@@ -229,16 +229,14 @@ impl Corners {
     /// a part of its shape remains.
     pub(crate) fn are_split(self, whole: Area, seen: Area) -> bool {
         let ends = corners_of(whole).into_iter().zip(corners_of(seen));
-        let sizes = self.signed(whole, 0.0);
-        let cut = ends.zip(sizes).map(|((outer, corner), size)| {
+        let mut sizes = self.signed(whole, 0.0);
+        for (size, (outer, corner)) in sizes.iter_mut().zip(ends) {
             let moved = (corner - outer).abs().max_element() > 0.1;
-            if moved { size } else { 0.0 }
-        });
-        let mut left = [0.0; 4];
-        for (left, cut) in left.iter_mut().zip(cut) {
-            *left = cut;
+            if !moved {
+                *size = 0.0;
+            }
         }
-        reaches_corner(seen, whole, left)
+        reaches_corner(seen, whole, sizes)
     }
 
     /// The same corners, but square ones beside a cut side.

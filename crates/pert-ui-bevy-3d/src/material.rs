@@ -232,7 +232,7 @@ impl MaterialKey {
         self
     }
 
-    /// Whether light goes through it, or it lacks parts that its mesh has.
+    /// `false` if light goes through it, or it lacks parts that its mesh has.
     pub(crate) fn casts_shadow(&self) -> bool {
         self.alpha == Alpha::Opaque && self.picture.is_none()
     }

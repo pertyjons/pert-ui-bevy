@@ -86,23 +86,19 @@ impl Tree {
         let query = InspectionQuery::components(Selector::window(window.id));
         let found = runtime.query(&query.clone().detail(Detail::Geometry));
         let mut found = found.components;
-        let known = |component: &ComponentInspection| {
-            let kind = before.kinds.get(&component.id);
-            kind.is_some_and(|kind| kind.holds_for(component))
-        };
-        let kinds: HashMap<u64, Kind> = if found.iter().all(known) {
-            let kept = found.iter().filter_map(|component| {
-                let kind = before.kinds.get(&component.id)?;
-                let visible = component.visible;
-                Some((component.id, Kind { visible, ..*kind }))
-            });
-            kept.collect()
-        } else {
+        let known = found.iter().map(|component| {
+            let kind = before.kinds.get(&component.id)?;
+            let visible = component.visible;
+            let kept = kind.holds_for(component);
+            kept.then_some((component.id, Kind { visible, ..*kind }))
+        });
+        let known: Option<HashMap<u64, Kind>> = known.collect();
+        let kinds = known.unwrap_or_else(|| {
             found = runtime.query(&query.detail(Detail::Full)).components;
             let all = found.iter();
             all.map(|component| (component.id, Kind::new(component)))
                 .collect()
-        };
+        });
         let by_id: HashMap<u64, &ComponentInspection> = found
             .iter()
             .map(|component| (component.id, component))

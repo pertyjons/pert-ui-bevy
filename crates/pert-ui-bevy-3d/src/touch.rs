@@ -61,7 +61,8 @@ pub(crate) fn touch(
     finger.owner = finger.down.map(|down| down.owner);
     let result = follow(
         &eyes,
-        (&mut touches, &mut focus),
+        &mut touches,
+        &mut focus,
         &mut pointer,
         &mut finger,
         *hud,
@@ -76,15 +77,12 @@ pub(crate) fn touch(
 
 fn follow(
     eyes: &Eyes,
-    (touches, focus): (
-        &mut MessageReader<TouchInput>,
-        &mut MessageReader<WindowFocused>,
-    ),
+    touches: &mut MessageReader<TouchInput>,
+    focus: &mut MessageReader<WindowFocused>,
     pointer: &mut SolidPointer,
     finger: &mut Finger,
     hud: Hud,
 ) -> Result<(), SolidError> {
-    let ours = |window: Entity| eyes.all().any(|(eye, ..)| eye == window);
     // Its window or camera can go away while it is down, and a window without focus
     // may never report the end.
     let lost: Vec<Entity> = focus
@@ -92,13 +90,13 @@ fn follow(
         .filter(|event| !event.focused)
         .map(|event| event.window)
         .collect();
-    let gone = |down: &Down| !ours(down.window) || lost.contains(&down.window);
-    if finger.down.as_ref().is_some_and(gone) {
+    let gone = |down: Down| !eyes.watches(down.window) || lost.contains(&down.window);
+    if finger.down.is_some_and(gone) {
         finger.lift(pointer)?;
     }
-    for event in touches.read().filter(|event| ours(event.window)) {
-        let same = |down: &Down| (down.window, down.id) == (event.window, event.id);
-        if finger.down.is_some_and(|down| !same(&down)) {
+    for event in touches.read().filter(|event| eyes.watches(event.window)) {
+        let another = |down: Down| (down.window, down.id) != (event.window, event.id);
+        if finger.down.is_some_and(another) {
             continue;
         }
         let ray = eyes.ray_at(event.window, event.position);
@@ -145,8 +143,8 @@ fn follow(
         };
     }
     // The same for one that came just before.
-    let late = |down: &Down| lost.contains(&down.window) && !eyes.is_focused(down.window);
-    if finger.down.as_ref().is_some_and(late) {
+    let late = |down: Down| lost.contains(&down.window) && !eyes.is_focused(down.window);
+    if finger.down.is_some_and(late) {
         finger.lift(pointer)?;
     }
     Ok(())
